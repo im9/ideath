@@ -23,6 +23,8 @@ constexpr uint8_t IN_BUS_ONE   = 1u << 4;
 constexpr uint8_t IN_BUS_TWO   = 1u << 5;
 constexpr uint8_t FB_IN        = 1u << 6;
 constexpr uint8_t FB_OUT       = 1u << 7;
+constexpr uint8_t OUT_BUS_MASK = OUT_BUS_ONE | OUT_BUS_TWO;
+constexpr uint8_t IN_BUS_MASK  = IN_BUS_ONE | IN_BUS_TWO;
 
 // DX7 algorithm wiring table, sourced verbatim from
 // https://github.com/asb2m10/dexed (Apache 2.0).  Each of 32 algorithms is 6
@@ -70,7 +72,8 @@ int carrierCountFor(int algorithm)
 {
     int count = 0;
     for (int op = 0; op < 6; ++op)
-        if ((kAlgorithms[algorithm][op] & 0x07) == OUT_BUS_ADD) ++count;
+        if ((kAlgorithms[algorithm][op] & (OUT_BUS_MASK | OUT_BUS_ADD)) == OUT_BUS_ADD)
+            ++count;
     return count;
 }
 
@@ -269,8 +272,8 @@ float DXFMSynth::process()
     {
         Operator& op = ops_[i];
         const uint8_t flags = kAlgorithms[algorithm_][i];
-        const int inbus = (flags >> 4) & 0x3;   // 0=none, 1=bus1, 2=bus2
-        const int outbus = flags & 0x3;          // 0=main, 1=bus1, 2=bus2
+        const int inbus = (flags & IN_BUS_MASK) >> 4;  // 0=none, 1=bus1, 2=bus2
+        const int outbus = flags & OUT_BUS_MASK;       // 0=main, 1=bus1, 2=bus2
         const bool addOut = (flags & OUT_BUS_ADD) != 0;
 
         // --- Modulator input ---
