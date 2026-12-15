@@ -46,6 +46,7 @@ void MatrixFM::applyRate()
     }
     updatePhaseIncrements();
     decimator_.reset();
+    flush_ = 0;
 }
 
 void MatrixFM::reset()
@@ -67,6 +68,8 @@ void MatrixFM::reset()
     gateStart_ = 0;
     pendingGate_ = -1;
     offCountdown_ = -1;
+    sounding_ = false;
+    flush_ = 0;
     decimator_.reset();
 }
 
@@ -89,6 +92,11 @@ void MatrixFM::updatePhaseIncrements()
 // --- Notes ---------------------------------------------------------------
 
 bool MatrixFM::isActive() const
+{
+    return sounding_ || flush_ > 0;
+}
+
+bool MatrixFM::heard() const
 {
     if (chokePos_ >= 0) return true;
     unsigned live = 0;
@@ -130,17 +138,18 @@ void MatrixFM::noteOn(float velocity)
         gateStart_ = chokePos_;
         return;
     }
-    if (isActive())
+    if (sounding_)
     {
         chokePos_ = 0;
         gateStart_ = 0;
         return;
     }
-    // From silence: take a pending oversampling switch, and clear the
-    // decimator (only a sub-threshold release tail can be left in it) so
-    // every hit from silence starts from the same state.
-    takeOversampling();
-    decimator_.reset();
+    // From silence: take a pending oversampling switch unless the 2×
+    // decimator is still ringing out (the switch would cut it; it waits for
+    // the next silence).  A decimator that has rung out holds only zeros,
+    // so every hit from full silence starts from the same state; a hit
+    // during the ring-out adds onto the tail.
+    if (flush_ == 0) takeOversampling();
     restart();
 }
 
@@ -160,6 +169,7 @@ void MatrixFM::noteOff()
 
 void MatrixFM::restart()
 {
+    sounding_ = true;
     chokePos_ = -1;
     velocity_ = pendingVelocity_;
     updateVelocityFactors();
@@ -198,9 +208,7 @@ void MatrixFM::updateVelocityFactors()
 void MatrixFM::setGlide(Glide& g, float target)
 {
     // On an idle voice the glide is not rendered and the next note start
-    // (restart) snaps it to the target, so the change applies at once —
-    // unless it routes a still-held operator to the output, which makes
-    // the voice active and glides it in.
+    // (restart) snaps it to the target, so the change applies at once.
     if (target == g.target) return;
     g.target = target;
     g.step = (target - g.value) / static_cast<float>(glideSamples_);
@@ -340,15 +348,42 @@ void MatrixFM::takeOversampling()
 
 float MatrixFM::process()
 {
-    if (!isActive())
+    if (!sounding_)
     {
+        if (flush_ > 0)
+        {
+            // 2×: let the decimator ring out what it still holds.
+            --flush_;
+            return decimator_.downsample(0.0f, 0.0f);
+        }
         takeOversampling();
         return 0.0f;
     }
-    if (factor_ == 1) return renderSample();
-    const float even = renderSample();
-    const float odd = renderSample();
-    return decimator_.downsample(even, odd);
+    float out;
+    if (factor_ == 1)
+    {
+        out = renderSample();
+    }
+    else
+    {
+        const float even = renderSample();
+        const float odd = renderSample();
+        out = decimator_.downsample(even, odd);
+        flush_ = kDecimatorFlush;
+    }
+    if (!heard()) endNote();
+    return out;
+}
+
+void MatrixFM::endNote()
+{
+    // Nothing heard is left: the note is over.  Held operators end too, so
+    // an idle voice stays silent until the next note whatever is changed
+    // meanwhile (routing, sustain, oversampling), and a deferred noteOff
+    // has nothing left to release.
+    sounding_ = false;
+    offCountdown_ = -1;
+    for (auto& op : ops_) op.env.reset();
 }
 
 float MatrixFM::renderSample()

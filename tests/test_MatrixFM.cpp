@@ -240,16 +240,14 @@ TEST_CASE("MatrixFM: operators nobody hears do not keep the voice active", "[mat
     REQUIRE(fm.getLatencySamples() == 11);
 }
 
-TEST_CASE("MatrixFM: a held operator routed to the output later sounds again", "[matrixfm]")
+TEST_CASE("MatrixFM: an idle voice stays silent until the next note", "[matrixfm]")
 {
-    // The gate of operator 2 is still open (sustain 1, no noteOff): giving
-    // it an output brings the voice back through the 10 ms output glide —
-    // the same as un-muting a held note.  Steps stay within the output-glide
-    // allowance 2π·f/sr + 2/N (rewiring test), and after the glide it is the
-    // sine at its own pitch, halved by the normalisation (operator 0 keeps
-    // output 1, Σ outputs = 2): peak over one 200 Hz period ≥
-    // 0.5·cos(π·200/sr).
-    const int N = static_cast<int>(std::lround(MatrixFM::kSmoothingSeconds * kSR));
+    // Carrier 0 decays to sustain 0 → idle (by 67 ms, as above), while
+    // operator 2 was still held at sustain 1.  The note is over for every
+    // operator: routing the held one to the output, raising the carrier's
+    // sustain, or switching oversampling must not bring anything back —
+    // the output stays exactly 0 and the voice idle.  The switch is taken
+    // at once (the voice is silent).
     MatrixFM fm;
     fm.prepare(kSR);
     neutral(fm, 200.0f);
@@ -258,32 +256,80 @@ TEST_CASE("MatrixFM: a held operator routed to the output later sounds again", "
     render(fm, static_cast<int>(0.2f * kSR));
     REQUIRE_FALSE(fm.isActive());
     fm.setOutput(2, 1.0f);
+    fm.setSustain(0, 1.0f);
+    REQUIRE_FALSE(fm.isActive());
+    for (float v : render(fm, 1000)) REQUIRE(v == 0.0f);
+    REQUIRE_FALSE(fm.isActive());
+    fm.setOversampling(true);
+    REQUIRE(fm.getLatencySamples() == 11);
+    for (float v : render(fm, 1000)) REQUIRE(v == 0.0f);
+    fm.noteOn(1.0f);
     REQUIRE(fm.isActive());
-    auto y = render(fm, N + 240);
-    y.insert(y.begin(), 0.0f);
-    REQUIRE(maxAbsStep(y, 1, static_cast<int>(y.size())) <= 2 * kPi * 200.0 / kSR + 2.0 / N + 1e-5);
-    float peak = 0.0f;
-    for (size_t i = y.size() - 240; i < y.size(); ++i) peak = std::max(peak, std::fabs(y[i]));
-    REQUIRE(peak >= 0.5 * std::cos(kPi * 200.0 / kSR) - 1e-5);
 }
 
 TEST_CASE("MatrixFM: muting every output keeps the voice until the glide lands", "[matrixfm]")
 {
-    // Outputs gliding to 0 are still heard until they land: the voice must
-    // not go idle (and drop to 0) mid-glide.  Each step within the output
-    // glide allowance 2π·f/sr + 2/N; silent and idle once landed.
     const int N = static_cast<int>(std::lround(MatrixFM::kSmoothingSeconds * kSR));
-    MatrixFM fm;
-    fm.prepare(kSR);
-    neutral(fm, 500.0f);
-    fm.noteOn(1.0f);
-    auto y = render(fm, 24); // 500 Hz peak
-    fm.setOutput(0, 0.0f);
-    const auto after = render(fm, N);
-    y.insert(y.end(), after.begin(), after.end());
-    REQUIRE(maxAbsStep(y, 1, static_cast<int>(y.size())) <= 2 * kPi * 500.0 / kSR + 2.0 / N + 1e-5);
-    REQUIRE(y.back() == 0.0f);
-    REQUIRE_FALSE(fm.isActive());
+    SECTION("1×")
+    {
+        // Outputs gliding to 0 are still heard until they land: the voice
+        // must not go idle (and drop to 0) mid-glide.  Each step within the
+        // output glide allowance 2π·f/sr + 2/N; silent and idle once landed.
+        MatrixFM fm;
+        fm.prepare(kSR);
+        neutral(fm, 500.0f);
+        fm.noteOn(1.0f);
+        auto y = render(fm, 24); // 500 Hz peak
+        fm.setOutput(0, 0.0f);
+        const auto after = render(fm, N);
+        y.insert(y.end(), after.begin(), after.end());
+        REQUIRE(maxAbsStep(y, 1, static_cast<int>(y.size())) <= 2 * kPi * 500.0 / kSR + 2.0 / N + 1e-5);
+        REQUIRE(y.back() == 0.0f);
+        REQUIRE_FALSE(fm.isActive());
+    }
+    SECTION("2×: the decimator rings out")
+    {
+        // At 2× the decimator still holds the end of the glide when it
+        // lands; the voice must play it out, not cut it.  Reference: the
+        // same voice kept sounding by operator 3 — output 0.5 and level 1
+        // (heard, live) but velocity factor 0, so it adds exactly 0 and
+        // leaves the normalisation (Σ outputs ≤ 1) unchanged; the muted
+        // voice has operator 3 at level 0 instead (not heard).  Both run the
+        // same arithmetic, so they must match bit for bit through the
+        // ring-out, and the muted one goes idle exactly 23 outputs after the
+        // glide lands (header: the 47-tap window).  Muted by output and by
+        // level.
+        for (bool byLevel : { false, true })
+        {
+            MatrixFM a, b;
+            for (MatrixFM* fm : { &a, &b })
+            {
+                fm->prepare(kSR);
+                neutral(*fm, 60.0f);
+                fm->setOversampling(true);
+                fm->setOutput(0, 0.5f);
+                fm->setOutput(3, 0.5f);
+                fm->setVelocitySensitivity(3, 1.0f);
+            }
+            a.setLevel(3, 0.0f);
+            a.noteOn(0.0f);
+            b.noteOn(0.0f);
+            for (int i = 0; i < 200; ++i) REQUIRE(a.process() == b.process()); // 60 Hz peak
+            for (MatrixFM* fm : { &a, &b })
+            {
+                if (byLevel) fm->setLevel(0, 0.0f);
+                else fm->setOutput(0, 0.0f);
+            }
+            INFO("by level " << byLevel);
+            for (int i = 0; i < N + 23; ++i)
+            {
+                REQUIRE(a.isActive());
+                REQUIRE(a.process() == b.process());
+            }
+            REQUIRE_FALSE(a.isActive());
+            REQUIRE(a.process() == 0.0f);
+        }
+    }
 }
 
 TEST_CASE("MatrixFM: reset silences and restores a fresh voice", "[matrixfm]")

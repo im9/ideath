@@ -106,9 +106,7 @@ namespace ideath {
 /// change of that operator: by the index of each modulation edge it passes
 /// (a modulator's level glide moves its target's phase by ≤ mod·|Δ|/N) and
 /// by 1/(1 − β) through self-feedback below β = 1.  While the voice is
-/// idle values apply at once at the next note (a change that routes a
-/// still-held operator to the output wakes the voice and glides, see
-/// `isActive`).  Ratio, detune and
+/// idle values apply at once at the next note.  Ratio, detune and
 /// `setFrequency` only change phase increments, so the phase stays
 /// continuous and they need no glide; velocity sensitivity is taken at the
 /// next note start.  Envelope times and sustain apply to the stage in
@@ -116,7 +114,7 @@ namespace ideath {
 /// operator sits at its sustain level moves that level at once (a step,
 /// like any AdsrEnvelope) — also for an operator that has decayed to
 /// sustain 0, as long as the voice still sounds; once the voice is idle
-/// nothing changes until the next note.
+/// (see `isActive`) nothing changes until the next note.
 ///
 /// ## Notes
 ///
@@ -129,12 +127,12 @@ namespace ideath {
 /// `setPhaseReset(true)`, the default — every operator phase and the
 /// feedback history set to 0, so each hit has the same attack (at 2× the
 /// decimator's 47-tap window still holds the end of the fade for the first
-/// 23 output samples of the new hit; from silence it is cleared too).  A
-/// noteOff that arrives during the fade keeps its gate: the new note is
-/// released that many samples after it starts (counted from the latest
-/// noteOn).  With phase reset off the operators keep running through the
-/// restart.  A silent (idle) voice computes nothing, so its phases hold
-/// until the next note.
+/// 23 output samples of the new hit; from silence it has already rung
+/// out).  A noteOff that arrives during the fade keeps its gate: the new
+/// note is released that many samples after it starts (counted from the
+/// latest noteOn).  With phase reset off the operators keep running
+/// through the restart.  A silent (idle) voice computes nothing, so its
+/// phases hold until the next note.
 class MatrixFM
 {
 public:
@@ -183,15 +181,17 @@ public:
     // --- Notes ---
     void noteOn(float velocity = 1.0f);
     void noteOff();
-    /// True while an operator that is heard still has a live envelope (or
-    /// the retrigger fade runs).  Heard: level > 0 and either output > 0 or
-    /// modulating a heard operator; a value still gliding counts with
-    /// either end of its glide.  Live: not idle and not held at sustain 0.
-    /// So a percussive patch goes idle once its heard operators have
-    /// decayed, whatever unrouted operators or modulators of a silent
-    /// carrier still hold.  An operator still held (sustain > 0, no noteOff)
-    /// that is routed to the output later brings the voice back through
-    /// the output glide, like un-muting a held note.
+    /// True while a note sounds: from a note start until no heard operator
+    /// has a live envelope (the retrigger fade counts as heard).  Heard:
+    /// level > 0 and either output > 0 or modulating a heard operator; a
+    /// value still gliding counts with either end of its glide.  Live: not
+    /// idle and not held at sustain 0.  So a percussive patch goes idle
+    /// once its heard operators have decayed, whatever unrouted operators or
+    /// modulators of a silent carrier still hold — and muting every output
+    /// ends the note once the glide lands.  The note then ends for every
+    /// operator (held ones too), so nothing changed while idle sounds until
+    /// the next note.  At 2× the voice stays active 23 more output samples
+    /// while the decimator rings out its 47-tap window.
     bool isActive() const;
     /// Reset all operator phases (and the feedback history) to 0 on every
     /// note start.  Default true.
@@ -288,6 +288,8 @@ private:
     void setGlide(Glide& g, float target);
     void updateRouting(); // routing bits from the glide targets
     void landRouting();   // glides landed: only the targets count
+    bool heard() const;   // a heard operator has a live envelope (or the fade runs)
+    void endNote();       // nothing heard: every envelope to idle
     void updatePhaseIncrements();
     void updateVelocityFactors();
     void restart();
@@ -320,6 +322,12 @@ private:
     int factor_ = 1;           // 1 or 2, the mode in effect
     float rate_ = 44100.0f;    // sampleRate_ × factor_
     detail::Halfband2x decimator_;
+    // Output samples for the decimator to ring out once nothing is heard:
+    // output n reads 2× samples 2n + 1 − 46 … 2n + 1, so the last 2× sample
+    // leaves the window (kTaps − 1)/2 = 23 outputs later.
+    static constexpr int kDecimatorFlush = (detail::Halfband2x::kTaps - 1) / 2;
+    int flush_ = 0;        // ring-out samples left (2× only)
+    bool sounding_ = false; // a note is on (start → nothing heard)
 
     int chokeSamples_ = 44;
     int chokePos_ = -1;     // −1 = not choking, else samples into the fade

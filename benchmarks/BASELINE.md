@@ -214,7 +214,10 @@ than comparing cross-host.
   off-centre taps): 132 ns/sample, 1.93×.  An earlier same-day run without
   the routing-aware activity check read 3–5 % lower on all four rows,
   while FMSynth / DXFMSynth read 3–6 % lower too: the difference is
-  within the host's drift.
+  within the host's drift.  Re-run after the note-end / 2× ring-out
+  change (median of three): drum, full matrix and 2x within 1 % of the
+  rows, gliding +5 %, with FMSynth −4 % and DXFMSynth +6 % in the same
+  runs — within the drift, so the rows stand.
 - `Chorus` and `Phaser` measured 2026-09-30 on the same Apple M2 Max host
   (cross-checked via `DelayLine::process` = 4.30 ns/sample vs. the prior
   4.08 ns/sample baseline, well within run-to-run jitter). Chorus per-sample
