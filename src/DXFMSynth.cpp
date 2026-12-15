@@ -353,8 +353,8 @@ float DXFMSynth::process()
 
     // Normalise by carrier count so the output level is comparable across
     // algorithms (alg 1 = 2 carriers vs alg 32 = 6 carriers).  ×0.85 keeps
-    // a small headroom for transient overshoot.  Mirrors inboil melodic.ts
-    // L211: `out / carrierCount * vel * 0.85`.
+    // a small headroom for transient overshoot.  Velocity is already in
+    // each operator's output (velFactor), so it is not applied here.
     const float scale = (carrierCount_ > 0)
         ? (0.85f / static_cast<float>(carrierCount_))
         : 0.85f;

@@ -84,6 +84,10 @@ than comparing cross-host.
 | FMSynth::process                   |          19.455 µs |       38.00 |
 | DXFMSynth::process (algo 1)        |          55.222 µs |      107.86 |
 | DXFMSynth::process (algo 32 add)   |          29.006 µs |       56.65 |
+| MatrixFM::process (drum, setFrequency/sample) | 35.0 µs |      68.36 |
+| MatrixFM::process (full matrix)    |          35.5 µs   |       69.34 |
+| MatrixFM::process (drum, 2x oversampling) |   67.7 µs   |      132.23 |
+| MatrixFM::process (gliding every block) |     36.4 µs   |       71.09 |
 | Voice::process                     |           4.694 µs |        9.17 |
 | Voice::process (LP filter, Q=4)    |           6.315 µs |       12.33 |
 | Osc → SVFilter → ADSR → Sat → Rvb  |          21.277 µs |       41.56 |
@@ -94,7 +98,7 @@ than comparing cross-host.
 
 ## Notes
 
-- ³ Re-measured 2026-11-13 for the Tristero audit fixes, same Apple M2 Max
+- ³ Re-measured 2026-11-13 for the audio-path audit fixes, same Apple M2 Max
   host, but under heavy unrelated load (load average 100–300).  Method:
   `ideath_bench` built from main and from the branch, run alternately five
   times each (100 samples per case); the table gives the branch's median
@@ -116,7 +120,7 @@ than comparing cross-host.
   - `HallReverb::process`: −21 % — the tank's two quadrature LFOs are
     rotating phasors instead of 2 × sin + 2 × cos per sample.
     `ShimmerReverb` (same tank) −9 % in these runs, within its noise.
-  - `UnisonOscillator (7 v drift, setDetune/sample)`: Tristero's pattern.
+  - `UnisonOscillator (7 v drift, setDetune/sample)`: a host modulating detune every sample.
     Not in main's bench; an interleaved A/B harness (min of 30 × 200
     blocks) gave main 86.7–88.3 → branch 37.7–37.9 ns/sample (−57 %):
     setDetune returns early on an unchanged value, the drift LFO runs every
@@ -143,7 +147,7 @@ than comparing cross-host.
   shaper and is one branch + one float add in the hot path.
 - The two `HarmonicOscillator` rows were measured 2026-06-12 on the same
   Apple M2 Max host. The 8-partial config (LOW + MID bands) is the
-  expected slothrop Loom common case; the 32-partial config is the
+  expected common case; the 32-partial config is the
   worst-case ceiling. Inner loop is dominated by `std::sin` (one call per
   alive non-zero-amp partial). At 32 partials this is ~10× the
   ModalResonator-16 cost — the cost is real and well-attributed to `sin`,
@@ -192,6 +196,28 @@ than comparing cross-host.
   optimisation when the iOS A15 ceiling tightens. Not landed in v1 — the
   data-driven `kAlgorithms[32][6]` dispatch is what keeps the code
   auditable against dexed and would need careful refactoring for SIMD.
+- `MatrixFM` measured 2026-12-15 on the same Apple M2 Max host: median of
+  six 100-sample runs, with FMSynth (16.9 µs) and DXFMSynth algo 1
+  (49.5 µs) measured in the same runs — 13 % / 10 % under their rows above,
+  so the host was quieter than when those were recorded; compare MatrixFM
+  against those two figures, not the older rows.  Four operators cost
+  ≈ 68 ns/sample whatever the wiring (the full 16-entry matrix is within
+  2 % of the drum patch: the modulation sums are always computed), about
+  17 ns per operator — `sinf` + envelope + the double-precision phase
+  step, plus the per-sample activity check (which operators are heard,
+  from cached routing bits) and output normalisation.  Per-sample
+  `setFrequency` (four multiplies) is included in the drum row.  The
+  gliding row changes one matrix entry per 512-sample block, so its 24
+  linear ramps tick for 480 of every 512 samples; it adds ≈ 3 ns (that
+  row has no per-sample `setFrequency`, so slightly more).  2×
+  oversampling is two renders plus the 47-tap decimator (24 non-zero
+  off-centre taps): 132 ns/sample, 1.93×.  An earlier same-day run without
+  the routing-aware activity check read 3–5 % lower on all four rows,
+  while FMSynth / DXFMSynth read 3–6 % lower too: the difference is
+  within the host's drift.  Re-run after the note-end / 2× ring-out
+  change (median of three): drum, full matrix and 2x within 1 % of the
+  rows, gliding +5 %, with FMSynth −4 % and DXFMSynth +6 % in the same
+  runs — within the drift, so the rows stand.
 - `Chorus` and `Phaser` measured 2026-09-30 on the same Apple M2 Max host
   (cross-checked via `DelayLine::process` = 4.30 ns/sample vs. the prior
   4.08 ns/sample baseline, well within run-to-run jitter). Chorus per-sample

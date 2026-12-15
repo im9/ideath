@@ -283,7 +283,7 @@ TEST_CASE("MultiShapeWavetable: Spectral has odd harmonics with 1/h² rolloff", 
     const double a3 = binAmplitude(buf.data(), N, kSampleRate, 3.0 * f0);
 
     // Spectral uses amp = (h odd) ? 1/(h² × 0.5) : 0 — same 1/h² envelope as
-    // Triangle but using the inboil contract (steeper than 1/h² because of the
+    // Triangle but with a 0.5 factor (steeper than 1/h² because of the
     // 0.5 factor making h=1 dominant after peak normalisation).
     // a3/a1 ≈ 1/9.  No even harmonics.
     REQUIRE(a1 > 0.5);
@@ -332,8 +332,8 @@ TEST_CASE("MultiShapeWavetable: Metallic has irregular harmonic distribution", "
     std::vector<float> buf(N);
     for (int i = 0; i < N; ++i) buf[i] = wt.process();
 
-    // Metallic writes non-integer-cycle sines (ratios 1, 1.47, 2.09, 2.56, 3.14, 4.2
-    // from inboil L530) into a 2048-sample loop.  When looped at f0, the table's
+    // Metallic writes non-integer-cycle sines (ratios 1, 1.47, 2.09, 2.56,
+    // 3.14, 4.2) into a 2048-sample loop.  When looped at f0, the table's
     // periodicity forces the spectrum onto integer-bin harmonics of f0 — the
     // signature is therefore NOT "peak at 1.47×f0" but an irregular distribution
     // across integer bins, where some higher harmonic rivals the fundamental
@@ -369,7 +369,7 @@ TEST_CASE("MultiShapeWavetable: FormantA and FormantO have distinct spectra with
     // Important: formant peaks are placed at ABSOLUTE Hz (730/1090/2440 for A,
     // 570/840/2410 for O) during table generation against the mipmap's baseFreq,
     // so the playback spectrum's formant locations PITCH-TRACK with the played
-    // fundamental (same limitation as inboil — a wavetable formant is not a
+    // fundamental (a wavetable formant is not a
     // fixed-frequency resonator).  Instead of asserting peak position, we verify
     // the two formant shapes produce measurably different spectra AND each has
     // non-monotonic harmonic distribution (= multiple peaks, the hallmark of a
@@ -437,7 +437,7 @@ TEST_CASE("MultiShapeWavetable: SuperSaw has high-harmonic notching vs plain Saw
     }
 
     // SuperSaw is implemented as 7 phase-offset saws summed inside ONE wavetable
-    // (inboil melodic.ts L471-484, phaseOff = detune * h * 2.5).  Because the
+    // (phaseOff = detune * h * 2.5).  Because the
     // table loops periodically at f0, the harmonics still land on integer bins —
     // SuperSaw does NOT produce inter-bin energy.  The audible signature is
     // amplitude notching at high harmonics: per harmonic h, the 7 detune-offset

@@ -39,7 +39,7 @@ void printHelp()
 ideath REPL commands:
   osc <saw|square> <freq>       Oscillator source
   wt <square|saw|tri|sine> <freq>  Wavetable source (Game Boy 4-bit, chiptune)
-  multiwt <shape|pos> <freq>    MultiShapeWavetable source (inboil-style multi-
+  multiwt <shape|pos> <freq>    MultiShapeWavetable source (multi-
                                 shape band-limited engine, mipmap anti-aliased).
                                 Shape names: sine, square, saw, tri, pulse, super,
                                 metal, spec, formA, formO. Numeric arg = morph
@@ -50,6 +50,23 @@ ideath REPL commands:
                                 DXFMSynth source (DX7-style, 32 algorithms,
                                 6 operators). Left-to-right: OP1, OP2, ... OP6.
   dxfb <amount>                 Feedback amount for dxfm (algorithm's FB op only)
+  mfm [freq] [r1 r2 r3 r4]      MatrixFM source: 4 sine operators, routing is
+                                a modulation matrix (any wiring, loops too).
+                                Operators 1-4; op 1 is the only carrier until
+                                mfout says otherwise. Matrix / outputs /
+                                levels glide 10 ms, so rewire while it plays.
+  mfmod <src> <dst> <radians>   Peak phase deviation src puts on dst (FM index,
+                                0-12.57); src = dst is self-feedback.
+  mfmod clear                   Zero the whole matrix
+  mfout <o1> [o2] [o3] [o4]     How much of each op is heard (0-1; 0 =
+                                modulator only)
+  mfop <op> <ratio> [cents] [level]
+                                Op frequency ratio (0.5-32), detune, level 0-1
+  mfenv <op|all> <A> <D> <S> <R>  Op ADSR (seconds, each ≤ 30; sustain 0-1)
+  mfvel <op|all> <sens>         Op velocity sensitivity 0-1 (next note)
+  mfreset <on|off>              Reset op phases on every note (default on)
+  mfos <on|off>                 2x oversampling (less alias for high index /
+                                ratio; 11-sample delay; taken when silent)
   unison <saw|square> <freq> [voices] [detune_cents]
                                 Unison oscillator source
   pluck [freq] [decay] [damp] [exciter] [tone]
@@ -321,6 +338,124 @@ bool parseCommand(const std::string& line, SharedState& shared)
         {
             std::cout << "Usage: dxfb <amount 0-1>" << std::endl;
         }
+        return true;
+    }
+
+    // --- MatrixFM ---------------------------------------------------------
+    // Operators are 1-4 on the command line, 0-3 in VoiceParams.
+    auto parseOp = [](const std::string& s) {
+        const int op = parseInt(s, 0);
+        return op >= 1 && op <= 4 ? op - 1 : -1;
+    };
+
+    if (cmd == "mfm")
+    {
+        // mfm [freq] [r1 r2 r3 r4]
+        shared.staging.source = SourceType::MatrixFM;
+        if (tokens.size() > 1)
+            shared.staging.frequency = parseFloat(tokens[1], shared.staging.frequency);
+        for (size_t i = 2; i < tokens.size() && i - 2 < 4; ++i)
+            shared.staging.mfmRatio[i - 2] = std::clamp(parseFloat(tokens[i], 1.0f),
+                                                        MatrixFM::kMinRatio, MatrixFM::kMaxRatio);
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "mfmod")
+    {
+        if (tokens.size() == 2 && tokens[1] == "clear")
+        {
+            for (auto& row : shared.staging.mfmMod)
+                for (auto& m : row) m = 0.0f;
+            shared.paramsReady.store(true, std::memory_order_release);
+            return true;
+        }
+        const int src = tokens.size() > 3 ? parseOp(tokens[1]) : -1;
+        const int dst = tokens.size() > 3 ? parseOp(tokens[2]) : -1;
+        if (src < 0 || dst < 0)
+        {
+            std::cout << "Usage: mfmod <src 1-4> <dst 1-4> <radians 0-12.57>  |  mfmod clear" << std::endl;
+            return true;
+        }
+        shared.staging.mfmMod[src][dst] =
+            std::clamp(parseFloat(tokens[3], 0.0f), 0.0f, MatrixFM::kMaxModIndex);
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "mfout")
+    {
+        if (tokens.size() < 2)
+        {
+            std::cout << "Usage: mfout <o1> [o2] [o3] [o4]  (0-1 each)" << std::endl;
+            return true;
+        }
+        for (size_t i = 1; i < tokens.size() && i - 1 < 4; ++i)
+            shared.staging.mfmOut[i - 1] = std::clamp(parseFloat(tokens[i], 0.0f), 0.0f, 1.0f);
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "mfop")
+    {
+        const int op = tokens.size() > 2 ? parseOp(tokens[1]) : -1;
+        if (op < 0)
+        {
+            std::cout << "Usage: mfop <op 1-4> <ratio 0.5-32> [cents] [level 0-1]" << std::endl;
+            return true;
+        }
+        shared.staging.mfmRatio[op] = std::clamp(parseFloat(tokens[2], 1.0f),
+                                                 MatrixFM::kMinRatio, MatrixFM::kMaxRatio);
+        if (tokens.size() > 3)
+            shared.staging.mfmDetune[op] = std::clamp(parseFloat(tokens[3], 0.0f),
+                                                      -MatrixFM::kMaxDetuneCents,
+                                                      MatrixFM::kMaxDetuneCents);
+        if (tokens.size() > 4)
+            shared.staging.mfmLevel[op] = std::clamp(parseFloat(tokens[4], 1.0f), 0.0f, 1.0f);
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "mfenv" || cmd == "mfvel")
+    {
+        const bool all = tokens.size() > 1 && tokens[1] == "all";
+        const int op = all ? 0 : (tokens.size() > 1 ? parseOp(tokens[1]) : -1);
+        const size_t need = cmd == "mfenv" ? 6 : 3;
+        if (op < 0 || tokens.size() < need)
+        {
+            std::cout << (cmd == "mfenv" ? "Usage: mfenv <op 1-4|all> <A> <D> <S> <R>"
+                                         : "Usage: mfvel <op 1-4|all> <sens 0-1>")
+                      << std::endl;
+            return true;
+        }
+        for (int o = all ? 0 : op; o <= (all ? 3 : op); ++o)
+        {
+            auto& p = shared.staging;
+            if (cmd == "mfvel")
+            {
+                p.mfmVelSens[o] = std::clamp(parseFloat(tokens[2], 1.0f), 0.0f, 1.0f);
+                continue;
+            }
+            const float maxT = MatrixFM::kMaxEnvelopeSeconds;
+            p.mfmAttack[o] = std::clamp(parseFloat(tokens[2], 0.001f), 0.0f, maxT);
+            p.mfmDecay[o] = std::clamp(parseFloat(tokens[3], 0.2f), 0.0f, maxT);
+            p.mfmSustain[o] = std::clamp(parseFloat(tokens[4], 1.0f), 0.0f, 1.0f);
+            p.mfmRelease[o] = std::clamp(parseFloat(tokens[5], 0.2f), 0.0f, maxT);
+        }
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "mfreset" || cmd == "mfos")
+    {
+        if (tokens.size() < 2 || (tokens[1] != "on" && tokens[1] != "off"))
+        {
+            std::cout << "Usage: " << cmd << " <on|off>" << std::endl;
+            return true;
+        }
+        (cmd == "mfreset" ? shared.staging.mfmPhaseReset : shared.staging.mfmOversample) =
+            tokens[1] == "on";
+        shared.paramsReady.store(true, std::memory_order_release);
         return true;
     }
 
@@ -1313,7 +1448,7 @@ bool parseCommand(const std::string& line, SharedState& shared)
     {
         // bowed <fund> [pressure] [position] [damping]
         // Bowed-string source (two-segment waveguide).  Pitch tracks `frequency`;
-        // pressure / position / damping match the slothrop 3-knob Bow UI.
+        // pressure / position / damping are the voice's three controls.
         // Bow velocity is gated by note-on / note-off in the audio engine
         // (set to bowedVelocity on note-on, back to 0 on note-off).
         shared.staging.source = SourceType::Bowed;

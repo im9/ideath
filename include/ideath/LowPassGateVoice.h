@@ -5,11 +5,11 @@
 
 namespace ideath {
 
-/// LowPassGate + carrier oscillator bundle for the slothrop "Ping" engine.
+/// LowPassGate + carrier oscillator bundle: a struck "ping" voice.
 ///
 /// Wraps a morphing saw↔square oscillator (the same `Oscillator` primitive
-/// used by every other ideath voice) through a `LowPassGate`.  The
-/// slothrop 3-knob Ping config maps directly:
+/// used by every other ideath voice) through a `LowPassGate`.  A 3-knob
+/// config maps directly:
 ///
 ///     Tone       → setTone()        — 0 = pure square, 1 = pure saw
 ///     Damping    → setDamping()     — passes through to LowPassGate
@@ -20,7 +20,7 @@ namespace ideath {
 ///
 /// This bundle exists because the canonical Ping use case is "carrier
 /// through LPG" — duplicating the Oscillator + LowPassGate wiring at
-/// every call site (REPL, slothrop Engine case, plugin layer) would be
+/// every call site (REPL, plugin voice code) would be
 /// boilerplate.  When other carrier sources are needed (sine / tri /
 /// wavetable / FM), use the bare `LowPassGate::process(carrier)` API.
 ///

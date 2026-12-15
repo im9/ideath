@@ -11,7 +11,7 @@ namespace ideath {
 /// table with 9 mipmap levels indexed by playback frequency, giving alias-free output
 /// from ~10 Hz to Nyquist on any common sample rate.
 ///
-/// Use this when you want a "modern" wavetable engine (inboil / Plaits / Serum-class):
+/// Use this when you want a "modern" wavetable engine (Plaits / Serum-class):
 /// rich shape palette, anti-aliased, morph-friendly.  Use `Wavetable` instead when
 /// you want raw 4-bit Game Boy stairsteps with no band-limiting — they are
 /// intentionally separate primitives.

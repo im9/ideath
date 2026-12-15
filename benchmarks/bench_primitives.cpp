@@ -9,6 +9,7 @@
 #include <ideath/Envelope.h>
 #include <ideath/FMSynth.h>
 #include <ideath/DXFMSynth.h>
+#include <ideath/MatrixFM.h>
 #include <ideath/FeedbackBuffer.h>
 #include <ideath/FunctionGenerator.h>
 #include <ideath/GranularProcessor.h>
@@ -723,6 +724,88 @@ TEST_CASE("Bench: DXFMSynth", "[bench]")
     };
 }
 
+TEST_CASE("Bench: MatrixFM", "[bench]")
+{
+    // Drum-style patch: carrier 0, modulators 1 and 2 into it, 3 → 1, feedback
+    // on 2, base pitch set every sample (a kick's per-sample pitch drop).
+    // All four operators sound (sustain > 0) so every sin() runs.
+    auto configure = [](ideath::MatrixFM& fm, bool full)
+    {
+        fm.prepare(kSR);
+        for (int op = 0; op < ideath::MatrixFM::kNumOperators; ++op)
+        {
+            fm.setRatio(op, 1.0f + 0.73f * static_cast<float>(op));
+            fm.setAttack(op, 0.001f);
+            fm.setDecay(op, 0.1f);
+            fm.setSustain(op, 0.5f);
+            fm.setRelease(op, 0.2f);
+            if (full)
+                for (int dst = 0; dst < ideath::MatrixFM::kNumOperators; ++dst)
+                    fm.setModulation(op, dst, 1.0f + 0.25f * static_cast<float>(dst));
+        }
+        fm.setModulation(1, 0, 3.0f);
+        fm.setModulation(2, 0, 1.5f);
+        fm.setModulation(3, 1, 2.0f);
+        fm.setModulation(2, 2, 0.8f);
+        fm.noteOn(1.0f);
+    };
+
+    ideath::MatrixFM drum;
+    configure(drum, false);
+    BENCHMARK("MatrixFM::process (drum, setFrequency/sample)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+        {
+            drum.setFrequency(60.0f + static_cast<float>(i));
+            acc += drum.process();
+        }
+        return acc;
+    };
+
+    // Every matrix entry non-zero (all 16 paths, loops included) — the
+    // modulation sums are always computed, so this bounds the routing cost.
+    ideath::MatrixFM full;
+    configure(full, true);
+    BENCHMARK("MatrixFM::process (full matrix)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+            acc += full.process();
+        return acc;
+    };
+
+    // Same drum patch at 2× oversampling: two renders + halfband decimation.
+    ideath::MatrixFM drum2x;
+    drum2x.setOversampling(true);
+    configure(drum2x, false);
+    BENCHMARK("MatrixFM::process (drum, 2x oversampling)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+        {
+            drum2x.setFrequency(60.0f + static_cast<float>(i));
+            acc += drum2x.process();
+        }
+        return acc;
+    };
+
+    // Live rewiring: a matrix entry changed every block keeps the glide loop
+    // (24 glides ticked per sample) running for 480 of every 512 samples.
+    ideath::MatrixFM rewire;
+    configure(rewire, false);
+    float index = 0.0f;
+    BENCHMARK("MatrixFM::process (gliding every block)")
+    {
+        index = index > 6.0f ? 0.0f : index + 0.5f;
+        rewire.setModulation(1, 0, index);
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+            acc += rewire.process();
+        return acc;
+    };
+}
+
 TEST_CASE("Bench: Voice", "[bench]")
 {
     ideath::Voice voice;
@@ -1016,7 +1099,7 @@ TEST_CASE("Bench: LowPassGateVoice", "[bench]")
 
 TEST_CASE("Bench: BowedString", "[bench]")
 {
-    // Slothrop Bow engine steady-state config: bow held on, moderate
+    // Steady-state config: bow held on, moderate
     // pressure and damping.  The inner loop is two buffer reads (one
     // linearly interpolated), the bridge low-pass, the bow table (one
     // divide, no transcendental) and the bow-speed smoother.
@@ -1043,8 +1126,8 @@ TEST_CASE("Bench: BowedString", "[bench]")
 
 TEST_CASE("Bench: HarmonicOscillator", "[bench]")
 {
-    // 8-partial config — representative LOW+MID-band usage where slothrop's
-    // Loom engine spends most of its time. Inner loop runs 8 sin() calls
+    // 8-partial config — representative LOW+MID-band usage, the common case
+    // for a band-driven additive voice. Inner loop runs 8 sin() calls
     // per sample after the amp==0 skip filters out HIGH-band partials.
     ideath::HarmonicOscillator h8;
     h8.prepare(kSR);
@@ -1062,7 +1145,7 @@ TEST_CASE("Bench: HarmonicOscillator", "[bench]")
 
     // 32-partial worst case: low fundamental keeps every partial below
     // Nyquist guard, all amps non-zero so no skip. This is the bound the
-    // iPhone-class CPU budget must absorb for a single Loom voice.
+    // iPhone-class CPU budget must absorb for a single additive voice.
     ideath::HarmonicOscillator h32;
     h32.prepare(kSR);
     h32.setFrequency(55.0f);   // 55 × 32 = 1760 Hz, all 32 alive

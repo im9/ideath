@@ -78,8 +78,8 @@ The format is based on Keep a Changelog, adapted for the project's current stage
   a `brightness`-controlled peak (50 Hz → 6 kHz) at envelope=1. Takes
   an external `process(carrier)` — caller supplies the tonal source
 - `LowPassGateVoice` — Bundles a morphing saw↔square `Oscillator`
-  with a `LowPassGate` for the slothrop Ping engine. Maps directly to
-  the 3-knob Tone / Damping / Brightness UI
+  with a `LowPassGate`. Maps directly to a 3-knob Tone / Damping /
+  Brightness UI
 
 ### Changed
 

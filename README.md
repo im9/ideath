@@ -19,7 +19,7 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **BandlimitedNoise** | xorshift32 noise + one-pole LP (Bandwidth: white → pink-ish → brown → random walk) |
 | **Saturation** | tanh drive + polynomial soft clip; anti-aliased tanh (ADAA, optional 2×) |
 | **Wavetable** | Chiptune wavetable oscillator (4-bit Game Boy WAV-RAM style, 256-sample max, no band-limiting — keep the lo-fi stairsteps) |
-| **MultiShapeWavetable** | General-purpose multi-shape band-limited wavetable engine (inboil-style). 10 shapes × 9 mipmap levels × 2048-sample tables, continuous morph between shapes, alias-free from ~10 Hz to Nyquist |
+| **MultiShapeWavetable** | General-purpose multi-shape band-limited wavetable engine. 10 shapes × 9 mipmap levels × 2048-sample tables, continuous morph between shapes, alias-free from ~10 Hz to Nyquist |
 | **BitCrusher** | Bit depth reduction + sample rate reduction (lo-fi digital) |
 | **DelayLine** | Circular buffer delay with linear interpolation, feedback, dry/wet mix |
 | **TapeDelay** | Tape-style delay with wow/flutter, feedback tone shaping, saturation or clean repeats, in-loop diffusion, stereo (offset / ping-pong) |
@@ -29,6 +29,7 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **Polyphony** | Multi-voice manager (pool allocation, voice stealing, mixing) |
 | **FMSynth** | Chiptune 4-operator FM synthesizer (8 algorithms, per-op ADSR/feedback, YM2612 / Sega Mega Drive spec) |
 | **DXFMSynth** | DX7-style 6-operator FM synth (32 algorithms from dexed/msfa table, per-op ratio/detune/level/ADSR/feedback/velocity/LFO sensitivities, global LFO with PMS/AMS routing). Not DX7-patch-compatible — uses ADSR envelopes and continuous-ratio parameters instead of DX7's quantized/rate-scaled originals |
+| **MatrixFM** | 4-operator FM with free routing — modulation matrix `mod[src][dst]` in radians (any wiring, feedback and loops), per-op output amount (0 = modulator), ratio/detune/level/ADSR/velocity; click-free live rewiring (10 ms glides), per-sample-safe pitch, optional phase reset per hit, opt-in 2× oversampling |
 | **Reverb** | Freeverb stereo reverb (8 comb + 4 allpass, size/damp/freeze) |
 | **ReverbTank** | Shared reverb core: 8-line Householder FDN, exact T60, modulated lines, decorrelated stereo out (slowly modulated decorrelators: held notes stay wide and centred at every pitch) |
 | **HallReverb** | Hall reverb: pre-delay + ReverbTank (smooth, dense, modulated tail) |
@@ -50,7 +51,7 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **HarmonicOscillator** | Plaits-style additive engine — up to 32 harmonically-related sines with LOW/MID/HIGH band controls and within-band taper |
 | **BowedString** | Bowed-string physical model — two-segment waveguide split at the bow + bow-table friction (Helmholtz motion, in tune), Schelleng `minimumPressure()` (Pressure / Position / Damping) |
 | **LowPassGate** | Buchla 292-style vactrol Low-Pass Gate — single envelope drives both VCA and VCF cutoff (Damping / Brightness); takes an external carrier |
-| **LowPassGateVoice** | LowPassGate + morphing saw↔square carrier oscillator bundled for the slothrop Ping engine (Tone / Damping / Brightness) |
+| **LowPassGateVoice** | LowPassGate + morphing saw↔square carrier oscillator bundled behind a 3-knob Tone / Damping / Brightness interface |
 | **Chorus** | Multi-voice bucket-brigade chorus — 1–8 voices at LFO-modulated fractional delays around a fixed ~12 ms base, `spread` staggers voice-to-voice LFO phase, `processStereo` pans voices across L/R for decorrelation; negative feedback + short depth yields flanger tone from the same primitive |
 | **Phaser** | Serial first-order allpass phaser (2–8 stages, LFO-swept break frequency in log-Hz around a fixed centre). Feedback path is `tanh`-limited (analog-op-amp behaviour) so peaks stay ≤ ±1.0 even at max resonance |
 

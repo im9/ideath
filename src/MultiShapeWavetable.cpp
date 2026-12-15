@@ -13,7 +13,7 @@ namespace {
 constexpr float kPi    = 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 
-// Octave-band mipmap boundary frequencies — mirrors inboil melodic.ts L637.
+// Octave-band mipmap boundary frequencies.
 // Level k's table is generated using band-limit baseFreq = kMipmapFreqs[k],
 // so it contains every harmonic from 1 up to floor(nyquist / baseFreq).
 // At playback freq f, we select the SMALLEST k whose baseFreq > f, capped at
@@ -32,7 +32,7 @@ using Shape = MultiShapeWavetable::Shape;
 // --- Shape generators (additive synthesis, then peak-normalise) ----------
 
 // Per-harmonic amplitude for the simple additive shapes.  Returns 0 for
-// silent harmonics.  Inboil parity, melodic.ts L446-461.
+// silent harmonics.
 float harmonicAmp(Shape s, int h)
 {
     switch (s)
@@ -58,7 +58,7 @@ float harmonicAmp(Shape s, int h)
             // dispatch to buildPulse in generateTable.
             return 0.0f;
         case Shape::Spectral:
-            // Inboil "spectral": odd harmonics only with 1/(h²·0.5) = 2/h² rolloff.
+            // Spectral: odd harmonics only with 1/(h²·0.5) = 2/h² rolloff.
             // Steeper than triangle in absolute terms; same shape post-normalisation.
             return (h % 2 == 1)
                 ? (1.0f / (static_cast<float>(h * h) * 0.5f))
@@ -132,7 +132,7 @@ void buildPulse(float* table, int size, int maxHarmonics)
 
 void buildSuperSaw(float* table, int size, int maxHarmonics)
 {
-    // Inboil L471-484: 7 detuned saws summed with phase offsets per harmonic.
+    // 7 detuned saws summed with phase offsets per harmonic.
     // The factor 1/7 normalises the sum back to single-saw amplitude before
     // the global peak normalisation, keeping each detune voice's contribution
     // balanced.
@@ -156,7 +156,7 @@ void buildSuperSaw(float* table, int size, int maxHarmonics)
 
 void buildMetallic(float* table, int size, float baseFreq, float sr)
 {
-    // Inboil L528-540: inharmonic partials at non-integer multiples of the
+    // Inharmonic partials at non-integer multiples of the
     // fundamental.  We band-limit by skipping any ratio whose absolute
     // playback frequency (ratio * baseFreq) would exceed Nyquist.
     static constexpr float ratios[6] = { 1.0f, 1.47f, 2.09f, 2.56f, 3.14f, 4.2f };
@@ -181,7 +181,7 @@ void buildFormant(float* table, int size, float baseFreq, float sr,
                   float f3, float bw3, float a3Amp,
                   int maxHarmonics)
 {
-    // Inboil L485-516: each harmonic's amplitude is the sum of three Gaussian
+    // Each harmonic's amplitude is the sum of three Gaussian
     // peaks centred at the formant frequencies, with an additional 1/h
     // envelope so high harmonics don't dominate.  Skips harmonics whose
     // combined amplitude falls below 0.001 to avoid wasted compute.
@@ -223,7 +223,8 @@ void generateTable(float* table, int size, Shape shape, float baseFreq, float sr
             buildMetallic(table, size, baseFreq, sr);
             break;
         case Shape::FormantA:
-            // "A" formant — F1=730, F2=1090, F3=2440 (bandwidths in inboil units).
+            // "A" formant — F1=730, F2=1090, F3=2440 (bandwidths: the
+            // Gaussian peaks' standard deviations, Hz).
             buildFormant(table, size, baseFreq, sr,
                          730.0f, 80.0f,  1.0f,
                          1090.0f, 100.0f, 0.7f,
@@ -310,12 +311,12 @@ int MultiShapeWavetable::mipmapLevelFor(float freqHz)
     // so the highest playback frequency content is maxHarmonics × freqHz.  With
     // freqHz <= baseFreq[k], that product stays at-or-below nyquist → no aliasing.
     //
-    // NOTE: this diverges from inboil melodic.ts L641-647, which picks
-    // level k where freq < kMipmapFreqs[k+1].  Under that rule the level's
+    // NOTE: picking level k where freq < kMipmapFreqs[k+1] instead (the
+    // rule of the implementation this was ported from) is wrong: the level's
     // table contains too many harmonics for the playback freq, and harmonics
     // 6..maxHarmonics fold back as audible aliasing (verified empirically at
     // 4000 Hz Saw: bin 4100 Hz held aliased harmonic 10 at -25 dB).  This
-    // implementation prioritises alias-free output over inboil parity.
+    // implementation prioritises alias-free output over parity with it.
     for (int k = 0; k < kMipmapLevels; ++k)
         if (kMipmapFreqs[k] >= freqHz) return k;
     // freq > 8192 Hz (uncommon — above C9 fundamental): fall back to the
