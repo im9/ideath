@@ -163,6 +163,8 @@ void AudioEngine::applyPendingState(SharedState& shared)
     {
         stopped_ = true;
         env_.noteOff();
+        fm_.noteOff();
+        dxfm_.noteOff();
         gainSmoother_.setTarget(0.0f);
         shared.stopRequested.store(false, std::memory_order_release);
     }
@@ -312,6 +314,8 @@ void AudioEngine::applyPendingState(SharedState& shared)
             if (seqGateOpen_)
             {
                 env_.noteOff();
+                fm_.noteOff();
+                dxfm_.noteOff();
                 seqGateOpen_ = false;
             }
         }
@@ -386,6 +390,8 @@ void AudioEngine::advanceSequencer()
             fg_.trigger();
         if (params_.source == SourceType::FM)
             fm_.noteOn(freq);
+        if (params_.source == SourceType::DXFM)
+            dxfm_.noteOn(freq, seqVelocity_);
         if (params_.source == SourceType::KarplusStrong)
             pluckKarplus(freq);
         if (params_.source == SourceType::Modal)
@@ -563,9 +569,10 @@ std::pair<float, float> AudioEngine::process()
             break;
 
         case SourceType::DXFM:
-            // Pitch tracked per-sample via noteOn at the seq step level —
-            // here we just pull the next sample.  Per-op ratios / levels /
-            // feedback are block-rate (applyPendingState above).
+            // Pitch is set only by noteOn (note / sequencer step):
+            // portamento, LFO / FG pitch and the pitch envelope do not reach
+            // DXFMSynth.  Per-op ratios / levels / feedback are block-rate
+            // (applyPendingState above).
             sample = dxfm_.process();
             break;
 
