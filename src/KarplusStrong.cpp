@@ -335,7 +335,7 @@ void KarplusStrong::recomputeLoopDelay()
     // The DC correction window follows the line too: it should span one
     // loop length from the pluck at the pitch the string now has. A host
     // that plucks first and sets the new note's pitch after (the REPL's
-    // per-sample setters, tristero's per-sample pitch) would otherwise keep
+    // per-sample setters, a plugin's per-sample pitch) would otherwise keep
     // a window sized to the previous note — on a pitch drop a constant
     // shorter than the period, which does carry energy at the low
     // harmonics and cancels part of the fundamental. So on any change in

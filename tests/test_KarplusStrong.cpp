@@ -954,7 +954,7 @@ struct SubAudioMeter
     double fraction() const { return totalEnergy > 0.0 ? lowEnergy / totalEnergy : 0.0; }
 };
 
-// The four pitches tristero's PLUCK was measured at: C2, C4, E4, C6.
+// Four pitches across a plucked string's range: C2, C4, E4, C6.
 constexpr float kDcPitches[] = { 65.4f, 261.6f, 329.6f, 1046.5f };
 
 } // namespace
@@ -1022,8 +1022,8 @@ TEST_CASE("KarplusStrong: a pluck leaves < 1 % of its energy below 30 Hz",
 TEST_CASE("KarplusStrong: repeated plucks do not build up DC (12 s)",
           "[karplus][dc][stability]")
 {
-    // tristero re-plucks a held PLUCK note every sampleRate / 40 = 1103
-    // samples. Each burst's noise is independent, so the plucks add
+    // A host re-plucking a held note at 40 Hz plucks every sampleRate / 40
+    // = 1103 samples. Each burst's noise is independent, so the plucks add
     // incoherently and the spectrum stays the single-pluck spectrum (no
     // 40 Hz line); any DC each burst leaves, though, adds onto the DC mode
     // that the earlier bursts left, which decays slowly (see above). Check
@@ -1120,7 +1120,7 @@ TEST_CASE("KarplusStrong: a burst cut short still sums to zero",
     }
     SECTION("level changed, then re-pluck mid-window")
     {
-        // tristero sets the exciter level from the velocity right before
+        // A host may set the exciter level from the velocity right before
         // each pluck(). At C2 the correction window (672 samples) is still
         // running 300 samples after the first pluck, so the re-pluck must
         // cancel what was written at the old level.
@@ -1262,7 +1262,8 @@ namespace {
 
 // FNV-1a 64 over the bit patterns of a run of output samples. Exact
 // equality of bits, not closeness: tone 0.5 must leave the output that
-// tristero's saved sounds were rendered with untouched.
+// sounds saved before the tone control existed were rendered with
+// untouched.
 struct BitHash
 {
     std::uint64_t h = 1469598103934665603ull;
@@ -1346,7 +1347,7 @@ TEST_CASE("KarplusStrong: default exciter output is unchanged (bit-exact referen
     // Reference: the hash of exciterScenarioHash() recorded from the
     // raw-burst exciter, before any tone filter was added (same build).
     // Spec: default tone (0.5) reproduces it bit for bit, so saved
-    // tristero PLUCK sounds do not move.
+    // plucked sounds do not move.
     const std::uint64_t h = exciterScenarioHash([](ideath::KarplusStrong&) {});
     INFO("hash=0x" << std::hex << h);
     REQUIRE(h == 0xd4557860c8424e4eull);

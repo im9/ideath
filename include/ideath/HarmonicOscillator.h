@@ -13,7 +13,7 @@ namespace ideath {
 /// independent phase accumulator.  Partials whose effective frequency exceeds
 /// `sampleRate × 0.45` are silently muted (no aliasing fold).
 ///
-/// This is the sustained-tonal core of slothrop's Loom engine — modelled on
+/// A sustained-tonal additive core modelled on
 /// MI Plaits Model 5 "An additive mixture of harmonically-related sine waves".
 ///
 /// Two amplitude control surfaces are exposed:
@@ -21,7 +21,7 @@ namespace ideath {
 ///   - **High level** (`setBands`) maps three Plaits-style band scalars
 ///     (LOW = partials 1..3, MID = partials 4..7, HIGH = partials 8..N) plus a
 ///     within-band `shape` taper into all 32 per-partial amplitudes.  This is
-///     what slothrop's 2-knob Loom UI hooks into.
+///     what a 2-knob (bands / shape) UI hooks into.
 ///
 ///   - **Low level** (`setPartialAmplitude`) overrides any single partial's
 ///     amplitude, for future modulation-matrix flexibility (e.g. per-partial

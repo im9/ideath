@@ -202,7 +202,7 @@ struct VoiceParams
     // BowedString (two-segment waveguide + bow table, Bow engine).
     // Fundamental tracks `frequency`; the bow is held on at `bowedVelocity`
     // whenever a note is active and released to 0 on note-off.  Pressure /
-    // Position / Damping match the slothrop 3-knob Bow UI.
+    // Position / Damping are the voice's three controls.
     float bowedPressure = 0.6f;
     float bowedPosition = 0.1f;
     float bowedDamping  = 0.2f;
@@ -220,7 +220,7 @@ struct VoiceParams
     float pingDamping    = 0.3f;
     float pingBrightness = 0.7f;
 
-    // MultiShapeWavetable (inboil-style multi-shape band-limited wavetable
+    // MultiShapeWavetable (multi-shape band-limited wavetable
     // engine, distinct from chiptune-focused Wavetable).  `multiwtPosition`
     // is a continuous morph over the 10 shapes in enum order (0=Sine, 1=Square,
     // 2=Saw, 3=Triangle, 4=Pulse, 5=SuperSaw, 6=Metallic, 7=Spectral,

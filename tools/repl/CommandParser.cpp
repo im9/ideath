@@ -39,7 +39,7 @@ void printHelp()
 ideath REPL commands:
   osc <saw|square> <freq>       Oscillator source
   wt <square|saw|tri|sine> <freq>  Wavetable source (Game Boy 4-bit, chiptune)
-  multiwt <shape|pos> <freq>    MultiShapeWavetable source (inboil-style multi-
+  multiwt <shape|pos> <freq>    MultiShapeWavetable source (multi-
                                 shape band-limited engine, mipmap anti-aliased).
                                 Shape names: sine, square, saw, tri, pulse, super,
                                 metal, spec, formA, formO. Numeric arg = morph
@@ -1448,7 +1448,7 @@ bool parseCommand(const std::string& line, SharedState& shared)
     {
         // bowed <fund> [pressure] [position] [damping]
         // Bowed-string source (two-segment waveguide).  Pitch tracks `frequency`;
-        // pressure / position / damping match the slothrop 3-knob Bow UI.
+        // pressure / position / damping are the voice's three controls.
         // Bow velocity is gated by note-on / note-off in the audio engine
         // (set to bowedVelocity on note-on, back to 0 on note-off).
         shared.staging.source = SourceType::Bowed;

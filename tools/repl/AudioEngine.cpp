@@ -130,7 +130,7 @@ void AudioEngine::applyPendingState(SharedState& shared)
         harmonic_.setPartialCount(params_.harmonicPartials);
 
         // BowedString: pressure / position / damping are block-rate (no
-        // per-sample modulation in slothrop's spec).  Bow velocity is
+        // per-sample modulation of them in the REPL).  Bow velocity is
         // driven by the note gate in the note-event handlers below.
         bowed_.setPressure(params_.bowedPressure);
         bowed_.setPosition(params_.bowedPosition);

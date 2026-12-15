@@ -98,7 +98,7 @@ than comparing cross-host.
 
 ## Notes
 
-- ³ Re-measured 2026-11-13 for the Tristero audit fixes, same Apple M2 Max
+- ³ Re-measured 2026-11-13 for the audio-path audit fixes, same Apple M2 Max
   host, but under heavy unrelated load (load average 100–300).  Method:
   `ideath_bench` built from main and from the branch, run alternately five
   times each (100 samples per case); the table gives the branch's median
@@ -120,7 +120,7 @@ than comparing cross-host.
   - `HallReverb::process`: −21 % — the tank's two quadrature LFOs are
     rotating phasors instead of 2 × sin + 2 × cos per sample.
     `ShimmerReverb` (same tank) −9 % in these runs, within its noise.
-  - `UnisonOscillator (7 v drift, setDetune/sample)`: Tristero's pattern.
+  - `UnisonOscillator (7 v drift, setDetune/sample)`: a host modulating detune every sample.
     Not in main's bench; an interleaved A/B harness (min of 30 × 200
     blocks) gave main 86.7–88.3 → branch 37.7–37.9 ns/sample (−57 %):
     setDetune returns early on an unchanged value, the drift LFO runs every
@@ -147,7 +147,7 @@ than comparing cross-host.
   shaper and is one branch + one float add in the hot path.
 - The two `HarmonicOscillator` rows were measured 2026-06-12 on the same
   Apple M2 Max host. The 8-partial config (LOW + MID bands) is the
-  expected slothrop Loom common case; the 32-partial config is the
+  expected common case; the 32-partial config is the
   worst-case ceiling. Inner loop is dominated by `std::sin` (one call per
   alive non-zero-amp partial). At 32 partials this is ~10× the
   ModalResonator-16 cost — the cost is real and well-attributed to `sin`,

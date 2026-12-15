@@ -1099,7 +1099,7 @@ TEST_CASE("Bench: LowPassGateVoice", "[bench]")
 
 TEST_CASE("Bench: BowedString", "[bench]")
 {
-    // Slothrop Bow engine steady-state config: bow held on, moderate
+    // Steady-state config: bow held on, moderate
     // pressure and damping.  The inner loop is two buffer reads (one
     // linearly interpolated), the bridge low-pass, the bow table (one
     // divide, no transcendental) and the bow-speed smoother.
@@ -1126,8 +1126,8 @@ TEST_CASE("Bench: BowedString", "[bench]")
 
 TEST_CASE("Bench: HarmonicOscillator", "[bench]")
 {
-    // 8-partial config — representative LOW+MID-band usage where slothrop's
-    // Loom engine spends most of its time. Inner loop runs 8 sin() calls
+    // 8-partial config — representative LOW+MID-band usage, the common case
+    // for a band-driven additive voice. Inner loop runs 8 sin() calls
     // per sample after the amp==0 skip filters out HIGH-band partials.
     ideath::HarmonicOscillator h8;
     h8.prepare(kSR);
