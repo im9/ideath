@@ -88,6 +88,10 @@ than comparing cross-host.
 | MatrixFM::process (full matrix)    |          35.5 µs   |       69.34 |
 | MatrixFM::process (drum, 2x oversampling) |   67.7 µs   |      132.23 |
 | MatrixFM::process (gliding every block) |     36.4 µs   |       71.09 |
+| MatrixFM6::process (drum, setFrequency/sample) | 64.5 µs |     126.04 |
+| MatrixFM6::process (full matrix)   |          68.5 µs   |      133.69 |
+| MatrixFM6::process (drum, 2x oversampling) |  130.3 µs   |      254.54 |
+| MatrixFM6::process (gliding every block) |    74.2 µs   |      144.83 |
 | Voice::process                     |           4.694 µs |        9.17 |
 | Voice::process (LP filter, Q=4)    |           6.315 µs |       12.33 |
 | Osc → SVFilter → ADSR → Sat → Rvb  |          21.277 µs |       41.56 |
@@ -218,6 +222,24 @@ than comparing cross-host.
   change (median of three): drum, full matrix and 2x within 1 % of the
   rows, gliding +5 %, with FMSynth −4 % and DXFMSynth +6 % in the same
   runs — within the drift, so the rows stand.
+- `MatrixFM6` (and `MatrixFM` after the operator count became a template
+  parameter) measured 2026-12-15 on the same host: median of five
+  100-sample runs, alternating with the previous `MatrixFM` build in the
+  same session.  The 4-operator rows moved −1.7 % to +1.7 % against that
+  build (FMSynth −3 %, DXFMSynth −3.5 % in the same runs): no change, so
+  the `MatrixFM` rows stand.  Six operators run the same drum patch with
+  operators 4 and 5 sounding but unrouted: 126 ns/sample, 1.84× the
+  4-operator row for 1.5× the operators and 2.25× the matrix entries
+  (36 vs 16).  Split with a stand-alone timing (median of 15 runs of
+  480 000 samples): with operators 4 and 5 at level 0 (no `sinf` for
+  them, the 36-entry sums and their envelopes still run) MatrixFM6 costs
+  83 ns, +14 ns over MatrixFM; letting them sound adds the other 44 ns,
+  ≈ 22 ns per operator against ≈ 17 ns per operator on average at N = 4
+  (not investigated further).  The full matrix is +6 % over the
+  drum patch, again because the sums always run; gliding ticks
+  N² + 2N = 48 ramps (+15 % over drum); 2× is 2.02×.  An operator left
+  unrouted still computes its sine while its envelope is live — the cost
+  above — so a 4-operator patch is cheaper on `MatrixFM`.
 - `Chorus` and `Phaser` measured 2026-09-30 on the same Apple M2 Max host
   (cross-checked via `DelayLine::process` = 4.30 ns/sample vs. the prior
   4.08 ns/sample baseline, well within run-to-run jitter). Chorus per-sample

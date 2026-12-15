@@ -162,9 +162,9 @@ void AudioEngine::applyPendingState(SharedState& shared)
         // MatrixFM: all block-rate.  Matrix entries, outputs and levels
         // glide inside the primitive (and return early when unchanged), so
         // pushing all of them on every parameter update is click-free.
-        for (int op = 0; op < MatrixFM::kNumOperators; ++op)
+        for (int op = 0; op < MatrixFM6::kNumOperators; ++op)
         {
-            for (int dst = 0; dst < MatrixFM::kNumOperators; ++dst)
+            for (int dst = 0; dst < MatrixFM6::kNumOperators; ++dst)
                 mfm_.setModulation(op, dst, params_.mfmMod[op][dst]);
             mfm_.setOutput(op, params_.mfmOut[op]);
             mfm_.setRatio(op, params_.mfmRatio[op]);

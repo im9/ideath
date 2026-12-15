@@ -76,9 +76,9 @@ Each stage can be independently enabled/disabled. LFO and Portamento act as modu
 | `fmfb <op 0-3> <amount>` | Set FMSynth operator feedback |
 | `dxfm <algo 1-32> [r1:l1 ... r6:l6]` | DXFMSynth source (DX7-style, 6 op × 32 algo). Left-to-right slots map to OP1..OP6. |
 | `dxfb <amount>` | dxfm feedback amount (applies to the algorithm's feedback operator) |
-| `mfm [freq] [r1 r2 r3 r4]` | MatrixFM source: 4 sine operators whose routing is a modulation matrix — any wiring, loops included. Operators are numbered 1-4; op 1 is the only carrier until `mfout` changes it. Matrix entries, outputs and levels glide over 10 ms, so the patch can be rewired while it plays. Pitch follows `porta`, `lfo … pitch`, `fg … pitch` and `penv` every sample (e.g. a kick's pitch drop). |
+| `mfm [freq] [r1 ... r6]` | MatrixFM source: 6 sine operators whose routing is a modulation matrix — any wiring, loops included. Operators are numbered 1-6; op 1 is the only carrier until `mfout` changes it. Matrix entries, outputs and levels glide over 10 ms, so the patch can be rewired while it plays. Pitch follows `porta`, `lfo … pitch`, `fg … pitch` and `penv` every sample (e.g. a kick's pitch drop). |
 | `mfmod <src> <dst> <radians>` | Peak phase deviation operator `src` puts on `dst` (the FM index, 0-12.57 = 4π). `src = dst` is self-feedback (saw-like up to ≈ 3, mostly noise from ≈ 4). Modulation from a higher-numbered op arrives one sample late, which is what makes loops computable. `mfmod clear` zeroes the matrix. |
-| `mfout <o1> [o2] [o3] [o4]` | How much of each operator is heard, 0-1 (0 = modulator only). Several carriers are normalised by `max(1, Σ outputs)`. |
+| `mfout <o1> [o2 ... o6]` | How much of each operator is heard, 0-1 (0 = modulator only). Several carriers are normalised by `max(1, Σ outputs)`. |
 | `mfop <op> <ratio> [cents] [level]` | Operator frequency ratio (0.5-32), fine detune (±100 cents), level 0-1 (scales it as carrier and as modulator) |
 | `mfenv <op\|all> <A> <D> <S> <R>` | Operator ADSR in seconds (each ≤ 30), sustain 0-1. Modulator envelopes shape the index over the note (decaying brightness on drums). |
 | `mfvel <op\|all> <sens>` | Operator velocity sensitivity 0-1 (sequencer accents); taken at the next note |
@@ -99,7 +99,13 @@ MatrixFM kick, e.g.: `mfm 55 1 2`, `mfmod 2 1 5`, `mfenv 1 0 0.4 0 0.2`,
 `mfenv 2 0 0.05 0 0.05`, `penv 24 0.04`, `note C2` — operator 2 (ratio 2)
 modulates the carrier with a fast-decaying index while the pitch drops two
 octaves.  Metallic hat: `mfm 300 1 3.5 1.41`, `mfmod 2 1 8`, `mfmod 3 2 4`,
-`mfmod 3 3 2`, `mfenv all 0 0.08 0 0.05`, `mfos on`.
+`mfmod 3 3 2`, `mfenv all 0 0.08 0 0.05`, `mfos on`.  Two three-operator
+stacks side by side: `mfm 220 1 2 3 1 3.5 2`, `mfmod 2 1 2`, `mfmod 3 2 1.5`,
+`mfmod 5 4 2`, `mfmod 6 5 1.5`, `mfout 1 0 0 1`, `note A3` — operators 3 → 2
+→ 1 and 6 → 5 → 4, carriers 1 and 4.  A patch that leaves operators 5 and 6
+unrouted sounds exactly as it did with four operators, but they still cost
+their sines while their envelopes run; `mfop 5 1 0 0` and `mfop 6 1 0 0`
+(level 0) skip them.
 
 ### Effects
 

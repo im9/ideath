@@ -12,7 +12,8 @@ constexpr float kPi = 3.14159265358979323846f;
 
 } // namespace
 
-MatrixFM::MatrixFM()
+template <int N>
+BasicMatrixFM<N>::BasicMatrixFM()
 {
     out_[0].value = out_[0].target = 1.0f;
     for (auto& l : level_)
@@ -20,7 +21,8 @@ MatrixFM::MatrixFM()
     prepare(44100.0f);
 }
 
-void MatrixFM::prepare(float sampleRate)
+template <int N>
+void BasicMatrixFM<N>::prepare(float sampleRate)
 {
     sampleRate_ = sampleRate;
     baseFreq_ = std::clamp(baseFreq_, 0.0f, 0.45f * sampleRate_);
@@ -29,7 +31,8 @@ void MatrixFM::prepare(float sampleRate)
     reset();
 }
 
-void MatrixFM::applyRate()
+template <int N>
+void BasicMatrixFM<N>::applyRate()
 {
     rate_ = sampleRate_ * static_cast<float>(factor_);
     glideSamples_ = std::max(1, static_cast<int>(std::lround(kSmoothingSeconds * rate_)));
@@ -49,7 +52,8 @@ void MatrixFM::applyRate()
     flush_ = 0;
 }
 
-void MatrixFM::reset()
+template <int N>
+void BasicMatrixFM<N>::reset()
 {
     for (auto& op : ops_)
     {
@@ -75,14 +79,16 @@ void MatrixFM::reset()
 
 // --- Pitch ---------------------------------------------------------------
 
-void MatrixFM::setFrequency(float hz)
+template <int N>
+void BasicMatrixFM<N>::setFrequency(float hz)
 {
     baseFreq_ = std::clamp(hz, 0.0f, 0.45f * sampleRate_);
     const double base = static_cast<double>(baseFreq_) / rate_;
     for (auto& op : ops_) op.phaseInc = base * op.freqFactor;
 }
 
-void MatrixFM::updatePhaseIncrements()
+template <int N>
+void BasicMatrixFM<N>::updatePhaseIncrements()
 {
     for (auto& op : ops_)
         op.freqFactor = op.ratio * std::pow(2.0, op.detuneCents / 1200.0);
@@ -91,12 +97,14 @@ void MatrixFM::updatePhaseIncrements()
 
 // --- Notes ---------------------------------------------------------------
 
-bool MatrixFM::isActive() const
+template <int N>
+bool BasicMatrixFM<N>::isActive() const
 {
     return sounding_ || flush_ > 0;
 }
 
-bool MatrixFM::heard() const
+template <int N>
+bool BasicMatrixFM<N>::heard() const
 {
     if (chokePos_ >= 0) return true;
     unsigned live = 0;
@@ -112,7 +120,7 @@ bool MatrixFM::heard() const
     }
     // Heard: live, level > 0, and output > 0 or modulating a heard
     // operator.  Each pass adds one more modulation edge; a chain through
-    // all four operators needs three.
+    // all N operators needs N − 1.
     const unsigned can = live & levelBits_;
     unsigned heard = can & outBits_;
     for (int pass = 1; pass < kNumOperators; ++pass)
@@ -126,7 +134,8 @@ bool MatrixFM::heard() const
     return heard != 0;
 }
 
-void MatrixFM::noteOn(float velocity)
+template <int N>
+void BasicMatrixFM<N>::noteOn(float velocity)
 {
     pendingVelocity_ = std::clamp(velocity, 0.0f, 1.0f);
     pendingGate_ = -1;
@@ -153,7 +162,8 @@ void MatrixFM::noteOn(float velocity)
     restart();
 }
 
-void MatrixFM::noteOff()
+template <int N>
+void BasicMatrixFM<N>::noteOff()
 {
     if (chokePos_ >= 0)
     {
@@ -167,7 +177,8 @@ void MatrixFM::noteOff()
     for (auto& op : ops_) op.env.noteOff();
 }
 
-void MatrixFM::restart()
+template <int N>
+void BasicMatrixFM<N>::restart()
 {
     sounding_ = true;
     chokePos_ = -1;
@@ -198,14 +209,16 @@ void MatrixFM::restart()
     pendingGate_ = -1;
 }
 
-void MatrixFM::updateVelocityFactors()
+template <int N>
+void BasicMatrixFM<N>::updateVelocityFactors()
 {
     for (auto& op : ops_) op.velFactor = 1.0f + op.velSens * (velocity_ - 1.0f);
 }
 
 // --- Routing -------------------------------------------------------------
 
-void MatrixFM::setGlide(Glide& g, float target)
+template <int N>
+void BasicMatrixFM<N>::setGlide(Glide& g, float target)
 {
     // On an idle voice the glide is not rendered and the next note start
     // (restart) snaps it to the target, so the change applies at once.
@@ -216,7 +229,8 @@ void MatrixFM::setGlide(Glide& g, float target)
     glideTicks_ = glideSamples_;
 }
 
-void MatrixFM::updateRouting()
+template <int N>
+void BasicMatrixFM<N>::updateRouting()
 {
     outTargetBits_ = 0;
     levelTargetBits_ = 0;
@@ -234,40 +248,46 @@ void MatrixFM::updateRouting()
     levelBits_ |= levelTargetBits_;
 }
 
-void MatrixFM::landRouting()
+template <int N>
+void BasicMatrixFM<N>::landRouting()
 {
     for (int i = 0; i < kNumOperators; ++i) modBits_[i] = modTargetBits_[i];
     outBits_ = outTargetBits_;
     levelBits_ = levelTargetBits_;
 }
 
-void MatrixFM::setModulation(int src, int dst, float radians)
+template <int N>
+void BasicMatrixFM<N>::setModulation(int src, int dst, float radians)
 {
     if (!valid(src) || !valid(dst)) return;
     setGlide(mod_[src][dst], std::clamp(radians, 0.0f, kMaxModIndex));
     updateRouting();
 }
 
-float MatrixFM::getModulation(int src, int dst) const
+template <int N>
+float BasicMatrixFM<N>::getModulation(int src, int dst) const
 {
     return valid(src) && valid(dst) ? mod_[src][dst].target : 0.0f;
 }
 
-void MatrixFM::setOutput(int op, float amount)
+template <int N>
+void BasicMatrixFM<N>::setOutput(int op, float amount)
 {
     if (!valid(op)) return;
     setGlide(out_[op], std::clamp(amount, 0.0f, 1.0f));
     updateRouting();
 }
 
-float MatrixFM::getOutput(int op) const
+template <int N>
+float BasicMatrixFM<N>::getOutput(int op) const
 {
     return valid(op) ? out_[op].target : 0.0f;
 }
 
 // --- Per-operator parameters -------------------------------------------
 
-void MatrixFM::setRatio(int op, float ratio)
+template <int N>
+void BasicMatrixFM<N>::setRatio(int op, float ratio)
 {
     if (!valid(op)) return;
     const float r = std::clamp(ratio, kMinRatio, kMaxRatio);
@@ -276,7 +296,8 @@ void MatrixFM::setRatio(int op, float ratio)
     updatePhaseIncrements();
 }
 
-void MatrixFM::setDetune(int op, float cents)
+template <int N>
+void BasicMatrixFM<N>::setDetune(int op, float cents)
 {
     if (!valid(op)) return;
     const float c = std::clamp(cents, -kMaxDetuneCents, kMaxDetuneCents);
@@ -285,42 +306,48 @@ void MatrixFM::setDetune(int op, float cents)
     updatePhaseIncrements();
 }
 
-void MatrixFM::setLevel(int op, float level)
+template <int N>
+void BasicMatrixFM<N>::setLevel(int op, float level)
 {
     if (!valid(op)) return;
     setGlide(level_[op], std::clamp(level, 0.0f, 1.0f));
     updateRouting();
 }
 
-void MatrixFM::setAttack(int op, float seconds)
+template <int N>
+void BasicMatrixFM<N>::setAttack(int op, float seconds)
 {
     if (!valid(op)) return;
     ops_[op].attack = std::clamp(seconds, 0.0f, kMaxEnvelopeSeconds);
     ops_[op].env.setAttack(ops_[op].attack);
 }
 
-void MatrixFM::setDecay(int op, float seconds)
+template <int N>
+void BasicMatrixFM<N>::setDecay(int op, float seconds)
 {
     if (!valid(op)) return;
     ops_[op].decay = std::clamp(seconds, 0.0f, kMaxEnvelopeSeconds);
     ops_[op].env.setDecay(ops_[op].decay);
 }
 
-void MatrixFM::setSustain(int op, float level)
+template <int N>
+void BasicMatrixFM<N>::setSustain(int op, float level)
 {
     if (!valid(op)) return;
     ops_[op].sustain = std::clamp(level, 0.0f, 1.0f);
     ops_[op].env.setSustain(ops_[op].sustain);
 }
 
-void MatrixFM::setRelease(int op, float seconds)
+template <int N>
+void BasicMatrixFM<N>::setRelease(int op, float seconds)
 {
     if (!valid(op)) return;
     ops_[op].release = std::clamp(seconds, 0.0f, kMaxEnvelopeSeconds);
     ops_[op].env.setRelease(ops_[op].release);
 }
 
-void MatrixFM::setVelocitySensitivity(int op, float sens)
+template <int N>
+void BasicMatrixFM<N>::setVelocitySensitivity(int op, float sens)
 {
     if (!valid(op)) return;
     ops_[op].velSens = std::clamp(sens, 0.0f, 1.0f);
@@ -330,13 +357,15 @@ void MatrixFM::setVelocitySensitivity(int op, float sens)
 
 // --- Anti-aliasing -----------------------------------------------------
 
-void MatrixFM::setOversampling(bool on)
+template <int N>
+void BasicMatrixFM<N>::setOversampling(bool on)
 {
     wantOversampling_ = on;
     if (!isActive()) takeOversampling();
 }
 
-void MatrixFM::takeOversampling()
+template <int N>
+void BasicMatrixFM<N>::takeOversampling()
 {
     const int factor = wantOversampling_ ? 2 : 1;
     if (factor == factor_) return;
@@ -346,7 +375,8 @@ void MatrixFM::takeOversampling()
 
 // --- Render --------------------------------------------------------------
 
-float MatrixFM::process()
+template <int N>
+float BasicMatrixFM<N>::process()
 {
     if (!sounding_)
     {
@@ -375,7 +405,8 @@ float MatrixFM::process()
     return out;
 }
 
-void MatrixFM::endNote()
+template <int N>
+void BasicMatrixFM<N>::endNote()
 {
     // Nothing heard is left: the note is over.  Held operators end too, so
     // an idle voice stays silent until the next note whatever is changed
@@ -386,7 +417,8 @@ void MatrixFM::endNote()
     for (auto& op : ops_) op.env.reset();
 }
 
-float MatrixFM::renderSample()
+template <int N>
+float BasicMatrixFM<N>::renderSample()
 {
     if (glideTicks_ > 0)
     {
@@ -455,5 +487,8 @@ float MatrixFM::renderSample()
     }
     return out;
 }
+
+template class BasicMatrixFM<4>;
+template class BasicMatrixFM<6>;
 
 } // namespace ideath

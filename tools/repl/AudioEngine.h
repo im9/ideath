@@ -91,7 +91,7 @@ private:
     LowPassGateVoice ping_;
     MultiShapeWavetable multiwt_;
     DXFMSynth dxfm_;
-    MatrixFM mfm_;
+    MatrixFM6 mfm_;
     Chorus chorus_;
     Phaser phaser_;
 
