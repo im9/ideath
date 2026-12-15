@@ -118,20 +118,10 @@ bool BasicMatrixFM<N>::heard() const
             && !(stage == AdsrEnvelope::Stage::Sustain && env.getValue() == 0.0f))
             live |= 1u << i;
     }
-    // Heard: live, level > 0, and output > 0 or modulating a heard
-    // operator.  Each pass adds one more modulation edge; a chain through
-    // all N operators needs N − 1.
-    const unsigned can = live & levelBits_;
-    unsigned heard = can & outBits_;
-    for (int pass = 1; pass < kNumOperators; ++pass)
-    {
-        unsigned more = heard;
-        for (int i = 0; i < kNumOperators; ++i)
-            if ((can >> i & 1u) && (modBits_[i] & heard)) more |= 1u << i;
-        if (more == heard) break;
-        heard = more;
-    }
-    return heard != 0;
+    // A live carrier at level > 0 (header: isActive).  A modulator is heard
+    // only through a heard operator, and that chain ends at such a carrier,
+    // so the carriers alone decide.
+    return (live & levelBits_ & outBits_) != 0;
 }
 
 template <int N>
@@ -236,14 +226,10 @@ void BasicMatrixFM<N>::updateRouting()
     levelTargetBits_ = 0;
     for (int i = 0; i < kNumOperators; ++i)
     {
-        modTargetBits_[i] = 0;
-        for (int j = 0; j < kNumOperators; ++j)
-            if (j != i && mod_[i][j].target > 0.0f) modTargetBits_[i] |= 1u << j;
         if (out_[i].target > 0.0f) outTargetBits_ |= 1u << i;
         if (level_[i].target > 0.0f) levelTargetBits_ |= 1u << i;
-        // Until the glide lands the old value still sounds.
-        modBits_[i] |= modTargetBits_[i];
     }
+    // Until the glide lands the old value still sounds.
     outBits_ |= outTargetBits_;
     levelBits_ |= levelTargetBits_;
 }
@@ -251,7 +237,6 @@ void BasicMatrixFM<N>::updateRouting()
 template <int N>
 void BasicMatrixFM<N>::landRouting()
 {
-    for (int i = 0; i < kNumOperators; ++i) modBits_[i] = modTargetBits_[i];
     outBits_ = outTargetBits_;
     levelBits_ = levelTargetBits_;
 }
@@ -261,7 +246,6 @@ void BasicMatrixFM<N>::setModulation(int src, int dst, float radians)
 {
     if (!valid(src) || !valid(dst)) return;
     setGlide(mod_[src][dst], std::clamp(radians, 0.0f, kMaxModIndex));
-    updateRouting();
 }
 
 template <int N>

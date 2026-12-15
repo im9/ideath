@@ -198,17 +198,18 @@ public:
     // --- Notes ---
     void noteOn(float velocity = 1.0f);
     void noteOff();
-    /// True while a note sounds: from a note start until no heard operator
-    /// has a live envelope (the retrigger fade counts as heard).  Heard:
-    /// level > 0 and either output > 0 or modulating a heard operator; a
-    /// value still gliding counts with either end of its glide.  Live: not
-    /// idle and not held at sustain 0.  So a percussive patch goes idle
-    /// once its heard operators have decayed, whatever unrouted operators or
-    /// modulators of a silent carrier still hold — and muting every output
-    /// ends the note once the glide lands.  The note then ends for every
-    /// operator (held ones too), so nothing changed while idle sounds until
-    /// the next note.  At 2× the voice stays active 23 more output samples
-    /// while the decimator rings out its 47-tap window.
+    /// True while a note sounds: from a note start until no carrier still
+    /// sounds (the retrigger fade counts as sounding).  A carrier sounds
+    /// while it is live — not idle and not held at sustain 0 — with both
+    /// level and output above 0; a value still gliding counts with either
+    /// end of its glide.  A modulator is heard only through a sounding
+    /// carrier, so it never holds the voice by itself.  So a percussive
+    /// patch goes idle once its carriers have decayed, whatever unrouted
+    /// operators or modulators of a silent carrier still hold — and muting
+    /// every output ends the note once the glide lands.  The note then ends
+    /// for every operator (held ones too), so nothing changed while idle
+    /// sounds until the next note.  At 2× the voice stays active 23 more
+    /// output samples while the decimator rings out its 47-tap window.
     bool isActive() const;
     /// Reset all operator phases (and the feedback history) to 0 on every
     /// note start.  Default true.
@@ -303,9 +304,9 @@ private:
 
     static bool valid(int op) { return op >= 0 && op < kNumOperators; }
     void setGlide(Glide& g, float target);
-    void updateRouting(); // routing bits from the glide targets
+    void updateRouting(); // output / level bits from the glide targets
     void landRouting();   // glides landed: only the targets count
-    bool heard() const;   // a heard operator has a live envelope (or the fade runs)
+    bool heard() const;   // a live carrier with level > 0 and output > 0 (or the fade runs)
     void endNote();       // nothing heard: every envelope to idle
     void updatePhaseIncrements();
     void updateVelocityFactors();
@@ -327,11 +328,9 @@ private:
     int glideSamples_ = 441;
     int glideTicks_ = 0; // samples until every glide has landed (0 = none moving)
 
-    // Bit i (dst bit j for modBits_[i], j ≠ i) set where the value may be
-    // non-zero: the targets, plus where a glide started, until it lands.
-    // Values are ≥ 0, so a glide is 0 only where both ends are.
-    unsigned modBits_[kNumOperators] = {};
-    unsigned modTargetBits_[kNumOperators] = {};
+    // Bit i set where output / level i may be non-zero: the targets, plus
+    // where a glide started, until it lands.  Values are ≥ 0, so a glide is
+    // 0 only where both ends are.
     unsigned outBits_ = 1u, outTargetBits_ = 1u;
     static constexpr unsigned kAllOperators = (1u << N) - 1u;
     unsigned levelBits_ = kAllOperators, levelTargetBits_ = kAllOperators;
