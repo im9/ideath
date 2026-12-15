@@ -238,22 +238,26 @@ struct VoiceParams
     float dxfmLevels[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f }; // last op = single carrier
     float dxfmFeedback  = 0.0f;     // applied to the algorithm's feedback op
 
-    // MatrixFM (4 operators, routing as a modulation matrix).  Operators are
-    // numbered 1-4 in the commands, 0-3 here.  Every field is pushed to the
-    // primitive at block rate (matrix / outputs / levels glide 10 ms inside
-    // it); the base frequency is pushed every sample so portamento, LFO and
-    // the pitch envelope (`penv`, a kick's pitch drop) reach it.  Defaults
-    // are the primitive's own: operator 1 the only carrier, no modulation.
-    float mfmMod[4][4] = {};                       // [src][dst] radians
-    float mfmOut[4]     = { 1.0f, 0.0f, 0.0f, 0.0f };
-    float mfmRatio[4]   = { 1.0f, 1.0f, 1.0f, 1.0f };
-    float mfmDetune[4]  = {};                      // cents
-    float mfmLevel[4]   = { 1.0f, 1.0f, 1.0f, 1.0f };
-    float mfmAttack[4]  = { 0.001f, 0.001f, 0.001f, 0.001f };
-    float mfmDecay[4]   = { 0.2f, 0.2f, 0.2f, 0.2f };
-    float mfmSustain[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-    float mfmRelease[4] = { 0.2f, 0.2f, 0.2f, 0.2f };
-    float mfmVelSens[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    // MatrixFM6 (6 operators, routing as a modulation matrix).  Operators
+    // are numbered 1-6 in the commands, 0-5 here.  A 4-operator patch
+    // (commands' operators 5 and 6 left at output 0, unmodulated) sounds
+    // exactly as on MatrixFM.  Every field is pushed to the primitive at
+    // block rate (matrix / outputs / levels glide 10 ms inside it); the base
+    // frequency is pushed every sample so portamento, LFO and the pitch
+    // envelope (`penv`, a kick's pitch drop) reach it.  Defaults are the
+    // primitive's own: operator 1 the only carrier, no modulation.
+    static constexpr int kMfmOps = MatrixFM6::kNumOperators;
+    static_assert(kMfmOps == 6, "the defaults below list one value per operator");
+    float mfmMod[kMfmOps][kMfmOps] = {};           // [src][dst] radians
+    float mfmOut[kMfmOps]     = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    float mfmRatio[kMfmOps]   = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+    float mfmDetune[kMfmOps]  = {};                // cents
+    float mfmLevel[kMfmOps]   = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+    float mfmAttack[kMfmOps]  = { 0.001f, 0.001f, 0.001f, 0.001f, 0.001f, 0.001f };
+    float mfmDecay[kMfmOps]   = { 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f };
+    float mfmSustain[kMfmOps] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+    float mfmRelease[kMfmOps] = { 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f };
+    float mfmVelSens[kMfmOps] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
     bool  mfmPhaseReset = true;
     bool  mfmOversample = false;
 

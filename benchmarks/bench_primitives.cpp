@@ -39,6 +39,7 @@
 #include <ideath/Phaser.h>
 
 #include <cmath>
+#include <string>
 
 namespace {
 
@@ -724,35 +725,41 @@ TEST_CASE("Bench: DXFMSynth", "[bench]")
     };
 }
 
-TEST_CASE("Bench: MatrixFM", "[bench]")
-{
-    // Drum-style patch: carrier 0, modulators 1 and 2 into it, 3 → 1, feedback
-    // on 2, base pitch set every sample (a kick's per-sample pitch drop).
-    // All four operators sound (sustain > 0) so every sin() runs.
-    auto configure = [](ideath::MatrixFM& fm, bool full)
-    {
-        fm.prepare(kSR);
-        for (int op = 0; op < ideath::MatrixFM::kNumOperators; ++op)
-        {
-            fm.setRatio(op, 1.0f + 0.73f * static_cast<float>(op));
-            fm.setAttack(op, 0.001f);
-            fm.setDecay(op, 0.1f);
-            fm.setSustain(op, 0.5f);
-            fm.setRelease(op, 0.2f);
-            if (full)
-                for (int dst = 0; dst < ideath::MatrixFM::kNumOperators; ++dst)
-                    fm.setModulation(op, dst, 1.0f + 0.25f * static_cast<float>(dst));
-        }
-        fm.setModulation(1, 0, 3.0f);
-        fm.setModulation(2, 0, 1.5f);
-        fm.setModulation(3, 1, 2.0f);
-        fm.setModulation(2, 2, 0.8f);
-        fm.noteOn(1.0f);
-    };
+namespace {
 
-    ideath::MatrixFM drum;
-    configure(drum, false);
-    BENCHMARK("MatrixFM::process (drum, setFrequency/sample)")
+// Drum-style patch: carrier 0, modulators 1 and 2 into it, 3 → 1, feedback
+// on 2, base pitch set every sample (a kick's per-sample pitch drop).  Every
+// operator sounds (sustain > 0) so every sin() runs — on MatrixFM6 that
+// includes operators 4 and 5, which the drum patch leaves unrouted.
+// `full` sets every matrix entry non-zero (all N² paths, loops included).
+template <class FM>
+void configureMatrixFM(FM& fm, bool full)
+{
+    fm.prepare(kSR);
+    for (int op = 0; op < FM::kNumOperators; ++op)
+    {
+        fm.setRatio(op, 1.0f + 0.73f * static_cast<float>(op));
+        fm.setAttack(op, 0.001f);
+        fm.setDecay(op, 0.1f);
+        fm.setSustain(op, 0.5f);
+        fm.setRelease(op, 0.2f);
+        if (full)
+            for (int dst = 0; dst < FM::kNumOperators; ++dst)
+                fm.setModulation(op, dst, 1.0f + 0.25f * static_cast<float>(dst));
+    }
+    fm.setModulation(1, 0, 3.0f);
+    fm.setModulation(2, 0, 1.5f);
+    fm.setModulation(3, 1, 2.0f);
+    fm.setModulation(2, 2, 0.8f);
+    fm.noteOn(1.0f);
+}
+
+template <class FM>
+void benchMatrixFM(const std::string& name)
+{
+    FM drum;
+    configureMatrixFM(drum, false);
+    BENCHMARK(name + "::process (drum, setFrequency/sample)")
     {
         float acc = 0.0f;
         for (int i = 0; i < kBlock; ++i)
@@ -763,11 +770,11 @@ TEST_CASE("Bench: MatrixFM", "[bench]")
         return acc;
     };
 
-    // Every matrix entry non-zero (all 16 paths, loops included) — the
-    // modulation sums are always computed, so this bounds the routing cost.
-    ideath::MatrixFM full;
-    configure(full, true);
-    BENCHMARK("MatrixFM::process (full matrix)")
+    // Every matrix entry non-zero — the modulation sums are always
+    // computed, so this bounds the routing cost.
+    FM full;
+    configureMatrixFM(full, true);
+    BENCHMARK(name + "::process (full matrix)")
     {
         float acc = 0.0f;
         for (int i = 0; i < kBlock; ++i)
@@ -776,10 +783,10 @@ TEST_CASE("Bench: MatrixFM", "[bench]")
     };
 
     // Same drum patch at 2× oversampling: two renders + halfband decimation.
-    ideath::MatrixFM drum2x;
+    FM drum2x;
     drum2x.setOversampling(true);
-    configure(drum2x, false);
-    BENCHMARK("MatrixFM::process (drum, 2x oversampling)")
+    configureMatrixFM(drum2x, false);
+    BENCHMARK(name + "::process (drum, 2x oversampling)")
     {
         float acc = 0.0f;
         for (int i = 0; i < kBlock; ++i)
@@ -791,11 +798,12 @@ TEST_CASE("Bench: MatrixFM", "[bench]")
     };
 
     // Live rewiring: a matrix entry changed every block keeps the glide loop
-    // (24 glides ticked per sample) running for 480 of every 512 samples.
-    ideath::MatrixFM rewire;
-    configure(rewire, false);
+    // (N² + 2N glides ticked per sample) running for 480 of every 512
+    // samples.
+    FM rewire;
+    configureMatrixFM(rewire, false);
     float index = 0.0f;
-    BENCHMARK("MatrixFM::process (gliding every block)")
+    BENCHMARK(name + "::process (gliding every block)")
     {
         index = index > 6.0f ? 0.0f : index + 0.5f;
         rewire.setModulation(1, 0, index);
@@ -804,6 +812,14 @@ TEST_CASE("Bench: MatrixFM", "[bench]")
             acc += rewire.process();
         return acc;
     };
+}
+
+} // namespace
+
+TEST_CASE("Bench: MatrixFM", "[bench]")
+{
+    benchMatrixFM<ideath::MatrixFM>("MatrixFM");
+    benchMatrixFM<ideath::MatrixFM6>("MatrixFM6");
 }
 
 TEST_CASE("Bench: Voice", "[bench]")

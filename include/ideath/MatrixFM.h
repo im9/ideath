@@ -5,8 +5,11 @@
 
 namespace ideath {
 
-/// 4-operator FM with free routing: the wiring is a modulation matrix, not a
-/// fixed algorithm table.
+/// N-operator FM with free routing: the wiring is a modulation matrix, not a
+/// fixed algorithm table.  `MatrixFM` has 4 operators, `MatrixFM6` has 6
+/// (enough for DX7-class wirings such as two three-operator stacks side by
+/// side, or several carriers each with its own modulator chain); the two
+/// behave identically apart from the operator count.
 ///
 /// Every operator is a sine with its own frequency ratio + fine detune,
 /// output level, ADSR and velocity sensitivity.  `mod[src][dst]` is the peak
@@ -23,7 +26,7 @@ namespace ideath {
 ///
 /// ## Evaluation order and feedback
 ///
-/// Operators are computed in index order 0, 1, 2, 3 every sample.  The
+/// Operators are computed in index order 0, 1, …, N − 1 every sample.  The
 /// phase input of operator `dst` is
 ///
 ///     Σ_{src < dst} mod[src][dst] · y_src[n]          (this sample)
@@ -135,10 +138,22 @@ namespace ideath {
 /// latest noteOn).  With phase reset off the operators keep running
 /// through the restart.  A silent (idle) voice computes nothing, so its
 /// phases hold until the next note.
-class MatrixFM
+///
+/// ## Operator count
+///
+/// N is a template parameter so the loops over operators and the matrix
+/// (N² entries) have a compile-time bound; `MatrixFM` (N = 4) and
+/// `MatrixFM6` (N = 6) are the instantiations the library builds.  With
+/// operators 4 and 5 left unrouted (output 0, no modulation to or from them)
+/// a `MatrixFM6` gives the same samples as a `MatrixFM` with the same patch:
+/// they only add exact zeros to every sum.
+template <int N>
+class BasicMatrixFM
 {
+    static_assert(N == 4 || N == 6, "BasicMatrixFM is built for 4 or 6 operators");
+
 public:
-    static constexpr int kNumOperators = 4;
+    static constexpr int kNumOperators = N;
     /// Largest mod[src][dst] in radians: two cycles of peak deviation.
     /// Carson's rule puts 98 % of the power within ±(I + 1)·fm of the
     /// carrier, so at 4π the spectrum spans ±13.6·fm: for any modulator above
@@ -167,7 +182,7 @@ public:
     /// Ready to play at 44.1 kHz: 440 Hz, operator 0 the only carrier, every
     /// operator at ratio 1 / level 1 with attack 1 ms, decay 0.2 s,
     /// sustain 1, release 0.2 s, velocity sensitivity 1, no modulation.
-    MatrixFM();
+    BasicMatrixFM();
 
     void prepare(float sampleRate);
     /// Silence: envelopes idle, phases and feedback history 0, glides at
@@ -176,24 +191,25 @@ public:
 
     // --- Pitch ---
     /// Base frequency in Hz, clamped to [0, 0.45·sr].  Safe to call every
-    /// sample (four multiplies); operator phases stay continuous.
+    /// sample (one multiply per operator); operator phases stay continuous.
     void setFrequency(float hz);
     float getFrequency() const { return baseFreq_; }
 
     // --- Notes ---
     void noteOn(float velocity = 1.0f);
     void noteOff();
-    /// True while a note sounds: from a note start until no heard operator
-    /// has a live envelope (the retrigger fade counts as heard).  Heard:
-    /// level > 0 and either output > 0 or modulating a heard operator; a
-    /// value still gliding counts with either end of its glide.  Live: not
-    /// idle and not held at sustain 0.  So a percussive patch goes idle
-    /// once its heard operators have decayed, whatever unrouted operators or
-    /// modulators of a silent carrier still hold — and muting every output
-    /// ends the note once the glide lands.  The note then ends for every
-    /// operator (held ones too), so nothing changed while idle sounds until
-    /// the next note.  At 2× the voice stays active 23 more output samples
-    /// while the decimator rings out its 47-tap window.
+    /// True while a note sounds: from a note start until no carrier still
+    /// sounds (the retrigger fade counts as sounding).  A carrier sounds
+    /// while it is live — not idle and not held at sustain 0 — with both
+    /// level and output above 0; a value still gliding counts with either
+    /// end of its glide.  A modulator is heard only through a sounding
+    /// carrier, so it never holds the voice by itself.  So a percussive
+    /// patch goes idle once its carriers have decayed, whatever unrouted
+    /// operators or modulators of a silent carrier still hold — and muting
+    /// every output ends the note once the glide lands.  The note then ends
+    /// for every operator (held ones too), so nothing changed while idle
+    /// sounds until the next note.  At 2× the voice stays active 23 more
+    /// output samples while the decimator rings out its 47-tap window.
     bool isActive() const;
     /// Reset all operator phases (and the feedback history) to 0 on every
     /// note start.  Default true.
@@ -209,7 +225,7 @@ public:
     void setOutput(int op, float amount);
     float getOutput(int op) const;
 
-    // --- Per-operator parameters (op 0..3; out-of-range op is ignored) ---
+    // --- Per-operator parameters (op 0..N − 1; out-of-range op is ignored) ---
     /// Frequency ratio to the base frequency, clamped to [0.5, 32].
     void setRatio(int op, float ratio);
     /// Fine detune in cents, clamped to ±100.
@@ -288,9 +304,9 @@ private:
 
     static bool valid(int op) { return op >= 0 && op < kNumOperators; }
     void setGlide(Glide& g, float target);
-    void updateRouting(); // routing bits from the glide targets
+    void updateRouting(); // output / level bits from the glide targets
     void landRouting();   // glides landed: only the targets count
-    bool heard() const;   // a heard operator has a live envelope (or the fade runs)
+    bool heard() const;   // a live carrier with level > 0 and output > 0 (or the fade runs)
     void endNote();       // nothing heard: every envelope to idle
     void updatePhaseIncrements();
     void updateVelocityFactors();
@@ -312,13 +328,12 @@ private:
     int glideSamples_ = 441;
     int glideTicks_ = 0; // samples until every glide has landed (0 = none moving)
 
-    // Bit i (dst bit j for modBits_[i], j ≠ i) set where the value may be
-    // non-zero: the targets, plus where a glide started, until it lands.
-    // Values are ≥ 0, so a glide is 0 only where both ends are.
-    unsigned modBits_[kNumOperators] = {};
-    unsigned modTargetBits_[kNumOperators] = {};
+    // Bit i set where output / level i may be non-zero: the targets, plus
+    // where a glide started, until it lands.  Values are ≥ 0, so a glide is
+    // 0 only where both ends are.
     unsigned outBits_ = 1u, outTargetBits_ = 1u;
-    unsigned levelBits_ = 0xFu, levelTargetBits_ = 0xFu;
+    static constexpr unsigned kAllOperators = (1u << N) - 1u;
+    unsigned levelBits_ = kAllOperators, levelTargetBits_ = kAllOperators;
 
     bool wantOversampling_ = false;
     int factor_ = 1;           // 1 or 2, the mode in effect
@@ -337,5 +352,11 @@ private:
     int pendingGate_ = -1;  // gate (samples) of a noteOff during the fade, −1 = none
     int offCountdown_ = -1; // samples until that noteOff reaches the new note, −1 = none
 };
+
+extern template class BasicMatrixFM<4>;
+extern template class BasicMatrixFM<6>;
+
+using MatrixFM = BasicMatrixFM<4>;
+using MatrixFM6 = BasicMatrixFM<6>;
 
 } // namespace ideath

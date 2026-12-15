@@ -10,6 +10,7 @@
 
 using Catch::Matchers::WithinAbs;
 using ideath::MatrixFM;
+using ideath::MatrixFM6;
 
 // 48 kHz throughout: 1 s windows put every integer-Hz component on an exact
 // DFT bin, and 30 Hz / 300 Hz / 1 kHz periods are whole sample counts.
@@ -52,7 +53,8 @@ double besselJ(int n, double x)
     return sum;
 }
 
-std::vector<float> render(MatrixFM& fm, int n)
+template <class FM>
+std::vector<float> render(FM& fm, int n)
 {
     std::vector<float> y(static_cast<size_t>(n));
     for (auto& v : y) v = fm.process();
@@ -62,10 +64,12 @@ std::vector<float> render(MatrixFM& fm, int n)
 /// A neutral patch: every operator at ratio 1, level 1, instant attack
 /// (1 sample), sustain 1, velocity ignored; operator 0 the only carrier; no
 /// modulation.  Called while idle, so every value applies at once.
-void neutral(MatrixFM& fm, float freq)
+template <class FM>
+void neutral(FM& fm, float freq)
 {
+    constexpr int ops = FM::kNumOperators;
     fm.setFrequency(freq);
-    for (int op = 0; op < kN; ++op)
+    for (int op = 0; op < ops; ++op)
     {
         fm.setRatio(op, 1.0f);
         fm.setDetune(op, 0.0f);
@@ -76,7 +80,7 @@ void neutral(MatrixFM& fm, float freq)
         fm.setRelease(op, 0.05f);
         fm.setVelocitySensitivity(op, 0.0f);
         fm.setOutput(op, op == 0 ? 1.0f : 0.0f);
-        for (int dst = 0; dst < kN; ++dst) fm.setModulation(op, dst, 0.0f);
+        for (int dst = 0; dst < ops; ++dst) fm.setModulation(op, dst, 0.0f);
     }
 }
 
@@ -123,8 +127,8 @@ bool allFiniteAndBounded(const std::vector<float>& y, float bound)
 
 // Output bound for every test that checks it: |out| ≤ 1 is the header's
 // contract (convex combination of operator outputs, each sin × gains ≤ 1).
-// 1e-6 covers float rounding of the 4-term weighted sum and its division
-// (≤ 4 roundings of 2^-24 relative ≈ 2.4e-7).
+// 1e-6 covers float rounding of the weighted sum and its division: ≤ N + 1
+// roundings of 2^-24 relative, 3.0e-7 for 4 operators, 4.2e-7 for 6.
 static constexpr float kOutBound = 1.0f + 1e-6f;
 
 // Per-sample error of one operator against a double-precision model.  The
@@ -132,8 +136,10 @@ static constexpr float kOutBound = 1.0f + 1e-6f;
 // here); the sine argument is then built in float32: float(phase) (≤ 2^-25
 // cycle = 1.9e-7 rad), × float(2π) (1.7e-7 rad + 2^-24·2π = 3.7e-7), + the
 // phase-modulation sum (2^-24·|arg| with |arg| ≤ 2π + 4 → 6.1e-7, plus the
-// sum's own roundings ≈ 4·2.4e-7), and sinf adds ≤ 1 ulp (6e-8): together
-// ≤ 2.6e-6 rad, hence ≤ 2.6e-6 on the output.  A modulator's error reaches
+// sum's own roundings, one per non-zero input — 0·y and + 0 are exact —
+// ≈ 4·2.4e-7 for the ≤ 4 non-zero inputs every model test here gives an
+// operator; six would add 4.8e-7 → 2.7e-6), and sinf adds ≤ 1 ulp (6e-8):
+// together ≤ 2.6e-6 rad, hence ≤ 2.6e-6 on the output.  A modulator's error reaches
 // its target × I: a carrier under index I is off by ≤ (1 + I)·2.6e-6.
 static constexpr double kOpErr = 2.6e-6;
 
@@ -457,11 +463,17 @@ TEST_CASE("MatrixFM: velocity sensitivity scales operator output", "[matrixfm]")
 // one-sample start transient) = 30 modulator periods → every line on an
 // exact bin.  Tolerance kSpecTol: the 2.6e-5 rounding budget + 6.3e-6 of
 // folded line = 3.2e-5 < 1e-4.
+template <class FM = MatrixFM>
 static void checkBessel(int carrier, int modulator, float index)
 {
-    MatrixFM fm;
+    FM fm;
     fm.prepare(kSR);
     neutral(fm, 300.0f);
+    // Every other operator at level 0 (exactly 0 output, so the lines are
+    // unchanged): a carrier that read some other operator instead of
+    // `modulator` would then stay a pure sine.
+    for (int op = 0; op < FM::kNumOperators; ++op)
+        if (op != carrier && op != modulator) fm.setLevel(op, 0.0f);
     fm.setOutput(0, 0.0f);
     fm.setOutput(carrier, 1.0f);
     fm.setRatio(carrier, 10.0f);
@@ -575,6 +587,25 @@ TEST_CASE("MatrixFM: back edges arrive one sample late, forward edges at once", 
 // Self-feedback
 // ---------------------------------------------------------------------------
 
+// Operator `op` alone at output 1 with self-feedback β; every other
+// operator at level 0, so it outputs exactly 0 and a feedback read from the
+// wrong operator's history would leave a pure sine (h2 = 0 instead of the
+// Kepler h2 = J_2(2β)/β = 0.229 at β = 0.5).
+template <class FM>
+static std::vector<float> renderSelfFeedback(int op, double beta)
+{
+    FM fm;
+    fm.prepare(kSR);
+    neutral(fm, 30.0f);
+    for (int other = 0; other < FM::kNumOperators; ++other)
+        if (other != op) fm.setLevel(other, 0.0f);
+    fm.setOutput(0, 0.0f);
+    fm.setOutput(op, 1.0f);
+    fm.setModulation(op, op, static_cast<float>(beta));
+    fm.noteOn(1.0f);
+    return render(fm, 96000);
+}
+
 TEST_CASE("MatrixFM: self-feedback matches the Kepler series at low pitch", "[matrixfm][feedback]")
 {
     // Continuous self-modulation y = sin θ, θ = ωt + β·y, is Kepler's
@@ -585,18 +616,20 @@ TEST_CASE("MatrixFM: self-feedback matches the Kepler series at low pitch", "[ma
     // and the error obeys |e| ≤ β·D + β·|e| → |e| ≤ 1.5·β·ω·T/(1 − β)².
     // β = 0.5, 30 Hz at 48 kHz: |e| ≤ 3·ω·T = 0.0118; a harmonic amplitude
     // moves by ≤ √2·rms(e) ≤ 0.0167.
+    // Run on operator 0 of MatrixFM and on operators 4 and 5 of MatrixFM6
+    // (the diagonal of the two added operators).
     const double beta = 0.5;
-    MatrixFM fm;
-    fm.prepare(kSR);
-    neutral(fm, 30.0f);
-    fm.setModulation(0, 0, static_cast<float>(beta));
-    fm.noteOn(1.0f);
-    const auto y = render(fm, 96000);
-    for (int n = 1; n <= 4; ++n)
+    struct Case { int ops; int op; };
+    for (Case c : { Case{ 4, 0 }, Case{ 6, 4 }, Case{ 6, 5 } })
     {
-        const double expected = 2.0 / (n * beta) * besselJ(n, n * beta);
-        INFO("harmonic " << n);
-        REQUIRE_THAT(binAmp(y, 48000, 48000, 30.0 * n), WithinAbs(expected, 0.0167));
+        const auto y = c.ops == 4 ? renderSelfFeedback<MatrixFM>(c.op, beta)
+                                  : renderSelfFeedback<MatrixFM6>(c.op, beta);
+        for (int n = 1; n <= 4; ++n)
+        {
+            const double expected = 2.0 / (n * beta) * besselJ(n, n * beta);
+            INFO(c.ops << " operators, op " << c.op << ", harmonic " << n);
+            REQUIRE_THAT(binAmp(y, 48000, 48000, 30.0 * n), WithinAbs(expected, 0.0167));
+        }
     }
 }
 
@@ -1099,15 +1132,17 @@ TEST_CASE("MatrixFM: at 2× the retrigger fade is 1 ms and the new hit matches a
 // Output range, clamping
 // ---------------------------------------------------------------------------
 
-TEST_CASE("MatrixFM: random wirings never leave ±1", "[matrixfm][range]")
+// 300 random patches (deterministic LCG), each with live rewiring and a
+// retrigger, 0.2 s each.  Bound: kOutBound (header contract).
+template <class FM>
+static void checkRandomWirings()
 {
-    // 300 random patches (deterministic LCG), each with live rewiring and a
-    // retrigger, 0.2 s each.  Bound: kOutBound (header contract).
+    constexpr int kN = FM::kNumOperators;
     uint32_t s = 12345u;
     auto rnd = [&s] { s = s * 1664525u + 1013904223u; return (s >> 8) / 16777216.0f; };
     for (int patch = 0; patch < 300; ++patch)
     {
-        MatrixFM fm;
+        FM fm;
         fm.prepare(kSR);
         fm.setFrequency(20.0f + 2000.0f * rnd());
         fm.setPhaseReset(rnd() < 0.5f);
@@ -1122,18 +1157,23 @@ TEST_CASE("MatrixFM: random wirings never leave ±1", "[matrixfm][range]")
             fm.setSustain(a, rnd());
             fm.setVelocitySensitivity(a, rnd());
             for (int b = 0; b < kN; ++b)
-                fm.setModulation(a, b, rnd() < 0.5f ? 0.0f : MatrixFM::kMaxModIndex * rnd());
+                fm.setModulation(a, b, rnd() < 0.5f ? 0.0f : FM::kMaxModIndex * rnd());
         }
         fm.noteOn(rnd());
         REQUIRE(allFiniteAndBounded(render(fm, 4800), kOutBound));
         for (int a = 0; a < kN; ++a)
         {
             fm.setOutput(a, rnd());
-            fm.setModulation(a, (a + 1) % kN, MatrixFM::kMaxModIndex * rnd());
+            fm.setModulation(a, (a + 1) % kN, FM::kMaxModIndex * rnd());
         }
         fm.noteOn(rnd());
         REQUIRE(allFiniteAndBounded(render(fm, 4800), kOutBound));
     }
+}
+
+TEST_CASE("MatrixFM: random wirings never leave ±1", "[matrixfm][range]")
+{
+    checkRandomWirings<MatrixFM>();
 }
 
 TEST_CASE("MatrixFM: setters clamp", "[matrixfm][clamp]")
@@ -1654,4 +1694,254 @@ TEST_CASE("MatrixFM: 2× with phase reset repeats hits from silence exactly", "[
     fm.noteOn(1.0f);
     const auto second = render(fm, 1000);
     for (int i = 0; i < 1000; ++i) REQUIRE(second[static_cast<size_t>(i)] == first[static_cast<size_t>(i)]);
+}
+
+// ---------------------------------------------------------------------------
+// Six operators (MatrixFM6)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("MatrixFM6: with operators 4 and 5 unrouted it plays the same samples as MatrixFM", "[matrixfm][six]")
+{
+    // Header ("Operator count"): an unrouted operator adds 0·y = ±0 to every
+    // phase sum and 0 to the output sum and weights, and x + ±0 = x in IEEE
+    // arithmetic; it is not heard, so the note ends on the same sample.  The
+    // two voices must therefore agree bit for bit, isActive included,
+    // through feedback, a loop, two carriers, live rewiring, a retrigger
+    // fade and a release, at 1× and at 2×.  Operators 4 and 5 keep the
+    // default sustain 1: held but unheard, they must not hold the voice.
+    bool oversample = false;
+    SECTION("1×") {}
+    SECTION("2×") { oversample = true; }
+
+    MatrixFM four;
+    MatrixFM6 six;
+    auto both = [&](auto&& f) { f(four); f(six); };
+    both([&](auto& fm) {
+        fm.prepare(kSR);
+        fm.setOversampling(oversample);
+        fm.setFrequency(220.0f);
+        const float ratio[4] = { 1.0f, 2.0f, 3.5f, 0.5f };
+        for (int op = 0; op < 4; ++op)
+        {
+            fm.setRatio(op, ratio[op]);
+            fm.setAttack(op, 0.002f * static_cast<float>(op));
+            fm.setDecay(op, 0.1f + 0.1f * static_cast<float>(op));
+            fm.setSustain(op, 0.25f * static_cast<float>(op));
+            fm.setRelease(op, 0.1f);
+        }
+        fm.setDetune(2, 7.0f);
+        fm.setModulation(1, 0, 3.0f);
+        fm.setModulation(2, 1, 1.5f);
+        fm.setModulation(0, 2, 0.8f); // loop 0 → 2 → 1 → 0
+        fm.setModulation(3, 3, 1.2f);
+        fm.setModulation(3, 0, 2.0f);
+        fm.setOutput(3, 0.4f);
+    });
+    int mismatches = 0;
+    auto compare = [&](int n) {
+        for (int i = 0; i < n; ++i)
+        {
+            const float a = four.process();
+            const float b = six.process();
+            if (a != b || four.isActive() != six.isActive()) ++mismatches;
+        }
+    };
+    both([](auto& fm) { fm.noteOn(0.8f); });
+    compare(4800);
+    both([](auto& fm) {
+        fm.setModulation(2, 0, 5.0f);
+        fm.setOutput(1, 0.7f);
+        fm.setLevel(2, 0.3f);
+    });
+    compare(4800);
+    both([](auto& fm) { fm.noteOn(0.6f); }); // sounding: 1 ms fade, restart
+    compare(4800);
+    both([](auto& fm) { fm.noteOff(); });
+    // Release 0.1 s → flush at −100 dB after 167 ms (as in "noteOff releases
+    // to idle"); 1 s is ample.
+    compare(48000);
+    REQUIRE(mismatches == 0);
+    REQUIRE_FALSE(six.isActive());
+}
+
+TEST_CASE("MatrixFM6: operators 4 and 5 modulate and carry like the others", "[matrixfm][six][spectrum]")
+{
+    // Same check and tolerance as "modulator → carrier sidebands follow
+    // J_n(I)", for every pair with operator 4 or 5 as the modulator and as
+    // the carrier, in both directions (a back edge arrives one sample late,
+    // a forward edge at once; the magnitudes do not depend on that delay).
+    const int pairs[][2] = { { 0, 4 }, { 4, 0 }, { 0, 5 }, { 5, 0 },
+                             { 4, 5 }, { 5, 4 }, { 3, 5 }, { 5, 3 } };
+    for (float index : { 1.0f, 2.4048256f, 4.0f })
+        for (const auto& p : pairs)
+            checkBessel<MatrixFM6>(p[0], p[1], index);
+}
+
+TEST_CASE("MatrixFM6: two three-operator stacks match the evaluation-order model", "[matrixfm][six]")
+{
+    // Stack A 2 → 1 → 0 (back edges, each one sample late) beside stack B
+    // 3 → 4 → 5 (forward edges, same sample); carriers 0 and 5 at output 1,
+    // so out = (y0 + y5) / 2 (normalised by Σ output = 2).  Modelled in
+    // double straight from the header's phase-input formula.  Error budget:
+    // kOpErr per operator plus each modulator's error × the index it
+    // drives.  Stack A (I = 1.5, then 2): op 2 1, op 1 1 + 1.5 = 2.5, op 0
+    // 1 + 2·2.5 = 6 (× kOpErr).  Stack B (I = 2, then 1.5): op 4 3, op 5
+    // 1 + 1.5·3 = 5.5.  The mean is off by ≤ 5.75·kOpErr = 1.5e-5 (each
+    // operator has one input edge, so its phase sum rounds once, inside the
+    // kOpErr budget); 4e-5 keeps the ≈ 2.5× margin of the 4-operator model
+    // test.
+    constexpr int kOps = MatrixFM6::kNumOperators;
+    const double base = 100.0;
+    const double ratio[kOps] = { 1.0, 2.0, 3.0, 1.5, 3.5, 2.0 };
+    double m[kOps][kOps] = {};
+    m[2][1] = 1.5;
+    m[1][0] = 2.0;
+    m[3][4] = 2.0;
+    m[4][5] = 1.5;
+
+    MatrixFM6 fm;
+    fm.prepare(kSR);
+    neutral(fm, static_cast<float>(base));
+    for (int op = 0; op < kOps; ++op)
+    {
+        fm.setRatio(op, static_cast<float>(ratio[op]));
+        for (int dst = 0; dst < kOps; ++dst)
+            fm.setModulation(op, dst, static_cast<float>(m[op][dst]));
+    }
+    fm.setOutput(5, 1.0f);
+    fm.noteOn(1.0f);
+
+    double prev[kOps] = {};
+    double cur[kOps] = {};
+    for (int n = 0; n < 4800; ++n)
+    {
+        for (int dst = 0; dst < kOps; ++dst)
+        {
+            double pm = 0.0;
+            for (int src = 0; src < dst; ++src) pm += m[src][dst] * cur[src];
+            for (int src = dst + 1; src < kOps; ++src) pm += m[src][dst] * prev[src];
+            cur[dst] = std::sin(2.0 * kPi * base * ratio[dst] * n / kSR + pm);
+        }
+        REQUIRE_THAT(fm.process(), WithinAbs(0.5 * (cur[0] + cur[5]), 4e-5));
+        std::copy(std::begin(cur), std::end(cur), std::begin(prev));
+    }
+}
+
+TEST_CASE("MatrixFM6: operator 5 as the only carrier holds and ends the note", "[matrixfm][six]")
+{
+    // isActive follows the heard operator wherever it sits: operator 5
+    // alone at output 1, modulated by 4; operators 0–4 hold sustain 1 but
+    // are not heard (4 modulates a carrier that has decayed).  Decay 50 ms
+    // to sustain 0 → idle by 67 ms (as in "a percussive patch goes idle
+    // without noteOff"); held at sustain 1 it stays active until noteOff
+    // plus the 50 ms release (−100 dB flush at 83 ms, as in "noteOff
+    // releases to idle").
+    MatrixFM6 fm;
+    fm.prepare(kSR);
+    neutral(fm, 200.0f);
+    fm.setOutput(0, 0.0f);
+    fm.setOutput(5, 1.0f);
+    fm.setModulation(4, 5, 2.0f);
+    SECTION("percussive")
+    {
+        fm.setSustain(5, 0.0f);
+        fm.noteOn(1.0f);
+        render(fm, static_cast<int>(0.2f * kSR));
+        REQUIRE_FALSE(fm.isActive());
+        REQUIRE(fm.process() == 0.0f);
+    }
+    SECTION("held")
+    {
+        fm.noteOn(1.0f);
+        render(fm, static_cast<int>(0.2f * kSR));
+        REQUIRE(fm.isActive());
+        fm.noteOff();
+        render(fm, static_cast<int>(0.5f * kSR));
+        REQUIRE_FALSE(fm.isActive());
+    }
+}
+
+TEST_CASE("MatrixFM6: detune, level and velocity sensitivity reach operators 4 and 5", "[matrixfm][six]")
+{
+    SECTION("ratio and detune of carrier 5")
+    {
+        // As "ratio and detune set the operator frequency": f = base ×
+        // ratio × 2^(cents/1200), counted over exactly 1 s to ±1 cycle.
+        MatrixFM6 fm;
+        fm.prepare(kSR);
+        neutral(fm, 1000.0f);
+        fm.setOutput(0, 0.0f);
+        fm.setOutput(5, 1.0f);
+        fm.setRatio(5, 1.5f);
+        fm.setDetune(5, -100.0f);
+        fm.noteOn(1.0f);
+        const auto y = render(fm, 48100);
+        const double f = 1000.0 * 1.5 * std::pow(2.0, -100.0 / 1200.0);
+        REQUIRE(std::abs(upCrossings(y, 100, 48000) - f) <= 1.0 + 1e-9);
+    }
+    SECTION("level and velocity of carrier 4")
+    {
+        // y = sin × env × level × (1 + sens·(vel − 1)): level 0.5, sens 0.5,
+        // vel 0.5 → 0.5 × 0.75 = 0.375 (kSpecTol, as "velocity sensitivity
+        // scales operator output").
+        MatrixFM6 fm;
+        fm.prepare(kSR);
+        neutral(fm, 1000.0f);
+        fm.setOutput(0, 0.0f);
+        fm.setOutput(4, 1.0f);
+        fm.setLevel(4, 0.5f);
+        fm.setVelocitySensitivity(4, 0.5f);
+        fm.noteOn(0.5f);
+        const auto y = render(fm, 48000);
+        REQUIRE_THAT(binAmp(y, 0, 48000, 1000.0), WithinAbs(0.375, kSpecTol));
+    }
+    SECTION("level and velocity of modulator 5 scale its index")
+    {
+        // As "modulator velocity scales the index": modulator 5 at level
+        // 0.5 under vel 1, or at level 1 with sens 1 under vel 0.5, puts
+        // 0.5·I on carrier 0, so the lines follow J_n(I/2) = J_n(2).
+        for (bool viaVelocity : { false, true })
+        {
+            MatrixFM6 fm;
+            fm.prepare(kSR);
+            neutral(fm, 300.0f);
+            fm.setRatio(0, 10.0f);
+            fm.setModulation(5, 0, 4.0f);
+            if (viaVelocity)
+                fm.setVelocitySensitivity(5, 1.0f);
+            else
+                fm.setLevel(5, 0.5f);
+            fm.noteOn(viaVelocity ? 0.5f : 1.0f);
+            const auto y = render(fm, 6000);
+            for (int n = -6; n <= 6; ++n)
+                REQUIRE_THAT(binAmp(y, 480, 4800, 3000.0 + 300.0 * n),
+                             WithinAbs(std::fabs(besselJ(std::abs(n), 2.0)), kSpecTol));
+        }
+    }
+}
+
+TEST_CASE("MatrixFM6: operators 0-5 are addressable, 6 is not; MatrixFM stops at 3", "[matrixfm][six][clamp]")
+{
+    MatrixFM6 six;
+    six.setModulation(5, 4, 1.0f);
+    six.setModulation(4, 5, 2.0f);
+    six.setOutput(5, 0.5f);
+    REQUIRE(six.getModulation(5, 4) == 1.0f);
+    REQUIRE(six.getModulation(4, 5) == 2.0f);
+    REQUIRE(six.getOutput(5) == 0.5f);
+    six.setModulation(6, 0, 1.0f);
+    six.setOutput(6, 1.0f);
+    REQUIRE(six.getModulation(6, 0) == 0.0f);
+    REQUIRE(six.getOutput(6) == 0.0f);
+
+    MatrixFM four;
+    four.setModulation(4, 0, 1.0f);
+    four.setOutput(4, 1.0f);
+    REQUIRE(four.getModulation(4, 0) == 0.0f);
+    REQUIRE(four.getOutput(4) == 0.0f);
+}
+
+TEST_CASE("MatrixFM6: random wirings never leave ±1", "[matrixfm][six][range]")
+{
+    checkRandomWirings<MatrixFM6>();
 }

@@ -29,7 +29,7 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **Polyphony** | Multi-voice manager (pool allocation, voice stealing, mixing) |
 | **FMSynth** | Chiptune 4-operator FM synthesizer (8 algorithms, per-op ADSR/feedback, YM2612 / Sega Mega Drive spec) |
 | **DXFMSynth** | DX7-style 6-operator FM synth (32 algorithms from dexed/msfa table, per-op ratio/detune/level/ADSR/feedback/velocity/LFO sensitivities, global LFO with PMS/AMS routing). Not DX7-patch-compatible — uses ADSR envelopes and continuous-ratio parameters instead of DX7's quantized/rate-scaled originals |
-| **MatrixFM** | 4-operator FM with free routing — modulation matrix `mod[src][dst]` in radians (any wiring, feedback and loops), per-op output amount (0 = modulator), ratio/detune/level/ADSR/velocity; click-free live rewiring (10 ms glides), per-sample-safe pitch, optional phase reset per hit, opt-in 2× oversampling |
+| **MatrixFM** / **MatrixFM6** | 4- / 6-operator FM with free routing — modulation matrix `mod[src][dst]` in radians (any wiring, feedback and loops), per-op output amount (0 = modulator), ratio/detune/level/ADSR/velocity; click-free live rewiring (10 ms glides), per-sample-safe pitch, optional phase reset per hit, opt-in 2× oversampling |
 | **Reverb** | Freeverb stereo reverb (8 comb + 4 allpass, size/damp/freeze) |
 | **ReverbTank** | Shared reverb core: 8-line Householder FDN, exact T60, modulated lines, decorrelated stereo out (slowly modulated decorrelators: held notes stay wide and centred at every pitch) |
 | **HallReverb** | Hall reverb: pre-delay + ReverbTank (smooth, dense, modulated tail) |
