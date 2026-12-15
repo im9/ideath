@@ -1145,7 +1145,7 @@ TEST_CASE("Bench: HarmonicOscillator", "[bench]")
 
     // 32-partial worst case: low fundamental keeps every partial below
     // Nyquist guard, all amps non-zero so no skip. This is the bound the
-    // iPhone-class CPU budget must absorb for a single Loom voice.
+    // iPhone-class CPU budget must absorb for a single additive voice.
     ideath::HarmonicOscillator h32;
     h32.prepare(kSR);
     h32.setFrequency(55.0f);   // 55 × 32 = 1760 Hz, all 32 alive

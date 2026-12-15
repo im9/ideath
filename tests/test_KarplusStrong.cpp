@@ -1261,9 +1261,9 @@ TEST_CASE("KarplusStrong: the exciter sums to zero and keeps the burst's fundame
 namespace {
 
 // FNV-1a 64 over the bit patterns of a run of output samples. Exact
-// equality of bits, not closeness: tone 0.5 must leave the output that
-// sounds saved before the tone control existed were rendered with
-// untouched.
+// equality of bits, not closeness: tone 0.5 must leave the output
+// untouched, so sounds saved before the tone control existed play back
+// the same.
 struct BitHash
 {
     std::uint64_t h = 1469598103934665603ull;

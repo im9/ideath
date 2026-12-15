@@ -136,7 +136,7 @@ void AudioEngine::applyPendingState(SharedState& shared)
         bowed_.setPosition(params_.bowedPosition);
         bowed_.setDamping(params_.bowedDamping);
 
-        // LowPassGateVoice (Ping engine): tone / damping / brightness are
+        // LowPassGateVoice: tone / damping / brightness are
         // block-rate.  Frequency / ping() are handled in process() / the
         // note-event handlers below.
         ping_.setTone(params_.pingTone);

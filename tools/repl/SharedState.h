@@ -187,7 +187,7 @@ struct VoiceParams
         = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f,
            1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 
-    // HarmonicOscillator (Plaits-style additive engine, Loom).  Fundamental
+    // HarmonicOscillator (Plaits-style additive engine).  Fundamental
     // tracks `frequency`; the three Plaits-style band levels and within-band
     // taper are exposed as a single sweep via the `harmonic` REPL command.
     // `partials` is a CPU knob (1..32) — the band amplitudes are written
@@ -199,7 +199,7 @@ struct VoiceParams
     float harmonicHigh     = 0.25f;
     float harmonicShape    = 0.0f;
 
-    // BowedString (two-segment waveguide + bow table, Bow engine).
+    // BowedString (two-segment waveguide + bow table).
     // Fundamental tracks `frequency`; the bow is held on at `bowedVelocity`
     // whenever a note is active and released to 0 on note-off.  Pressure /
     // Position / Damping are the voice's three controls.
@@ -211,8 +211,8 @@ struct VoiceParams
     /// only sets the level; 0.3 leaves headroom under the master limiter.
     float bowedVelocity = 0.3f;
 
-    // LowPassGateVoice (Buchla 292-style LPG + saw/square morph carrier,
-    // Ping engine).  `tone` is the carrier morph (0 = square, 1 = saw).
+    // LowPassGateVoice (Buchla 292-style LPG + saw/square morph carrier).
+    // `tone` is the carrier morph (0 = square, 1 = saw).
     // `damping` controls LPG fall time (80 ms → 600 ms).  `brightness`
     // controls peak LPG cutoff (50 Hz → 6 kHz).  The LPG envelope is
     // re-pinged on every note-on / sequencer step.
