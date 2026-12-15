@@ -6,6 +6,7 @@
 #include <ideath/ModalResonator.h>
 #include <ideath/MultiShapeWavetable.h>
 #include <ideath/DXFMSynth.h>
+#include <ideath/MatrixFM.h>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -17,7 +18,7 @@ static constexpr int kMaxSeqSteps = 64;
 /// The REPL engine runs at a fixed rate (main.cpp opens the device at it).
 inline constexpr float kReplSampleRate = 44100.0f;
 
-enum class SourceType { Oscillator, Wavetable, Noise, FM, Unison, KarplusStrong, Modal, Harmonic, Bowed, Ping, MultiShape, DXFM, None };
+enum class SourceType { Oscillator, Wavetable, Noise, FM, Unison, KarplusStrong, Modal, Harmonic, Bowed, Ping, MultiShape, DXFM, MatrixFM, None };
 enum class OscWaveform { Saw, Square };
 enum class WtShape { Square, Saw, Triangle, Sine };
 enum class FilterType { Off, Lowpass, Highpass, Bandpass };
@@ -236,6 +237,25 @@ struct VoiceParams
     float dxfmRatios[6] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
     float dxfmLevels[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f }; // last op = single carrier
     float dxfmFeedback  = 0.0f;     // applied to the algorithm's feedback op
+
+    // MatrixFM (4 operators, routing as a modulation matrix).  Operators are
+    // numbered 1-4 in the commands, 0-3 here.  Every field is pushed to the
+    // primitive at block rate (matrix / outputs / levels glide 10 ms inside
+    // it); the base frequency is pushed every sample so portamento, LFO and
+    // the pitch envelope (`penv`, a kick's pitch drop) reach it.  Defaults
+    // are the primitive's own: operator 1 the only carrier, no modulation.
+    float mfmMod[4][4] = {};                       // [src][dst] radians
+    float mfmOut[4]     = { 1.0f, 0.0f, 0.0f, 0.0f };
+    float mfmRatio[4]   = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float mfmDetune[4]  = {};                      // cents
+    float mfmLevel[4]   = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float mfmAttack[4]  = { 0.001f, 0.001f, 0.001f, 0.001f };
+    float mfmDecay[4]   = { 0.2f, 0.2f, 0.2f, 0.2f };
+    float mfmSustain[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float mfmRelease[4] = { 0.2f, 0.2f, 0.2f, 0.2f };
+    float mfmVelSens[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    bool  mfmPhaseReset = true;
+    bool  mfmOversample = false;
 
     // GranularProcessor (input-consuming, like delay)
     bool  granularEnabled = false;

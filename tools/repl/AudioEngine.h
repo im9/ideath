@@ -33,6 +33,7 @@
 #include <ideath/LowPassGateVoice.h>
 #include <ideath/MultiShapeWavetable.h>
 #include <ideath/DXFMSynth.h>
+#include <ideath/MatrixFM.h>
 #include <ideath/Chorus.h>
 #include <ideath/Phaser.h>
 
@@ -90,6 +91,7 @@ private:
     LowPassGateVoice ping_;
     MultiShapeWavetable multiwt_;
     DXFMSynth dxfm_;
+    MatrixFM mfm_;
     Chorus chorus_;
     Phaser phaser_;
 

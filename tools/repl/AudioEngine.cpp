@@ -35,6 +35,7 @@ void AudioEngine::prepare(float sampleRate)
     ping_.prepare(sampleRate);
     multiwt_.prepare(sampleRate);
     dxfm_.prepare(sampleRate);
+    mfm_.prepare(sampleRate);
     chorus_.prepare(sampleRate);
     phaser_.prepare(sampleRate);
     // 2-second ring buffer matches DelayLine / TapeDelay headroom; gives
@@ -157,6 +158,26 @@ void AudioEngine::applyPendingState(SharedState& shared)
             dxfm_.setLevel(op, params_.dxfmLevels[op]);
             dxfm_.setFeedback(op, params_.dxfmFeedback);
         }
+
+        // MatrixFM: all block-rate.  Matrix entries, outputs and levels
+        // glide inside the primitive (and return early when unchanged), so
+        // pushing all of them on every parameter update is click-free.
+        for (int op = 0; op < MatrixFM::kNumOperators; ++op)
+        {
+            for (int dst = 0; dst < MatrixFM::kNumOperators; ++dst)
+                mfm_.setModulation(op, dst, params_.mfmMod[op][dst]);
+            mfm_.setOutput(op, params_.mfmOut[op]);
+            mfm_.setRatio(op, params_.mfmRatio[op]);
+            mfm_.setDetune(op, params_.mfmDetune[op]);
+            mfm_.setLevel(op, params_.mfmLevel[op]);
+            mfm_.setAttack(op, params_.mfmAttack[op]);
+            mfm_.setDecay(op, params_.mfmDecay[op]);
+            mfm_.setSustain(op, params_.mfmSustain[op]);
+            mfm_.setRelease(op, params_.mfmRelease[op]);
+            mfm_.setVelocitySensitivity(op, params_.mfmVelSens[op]);
+        }
+        mfm_.setPhaseReset(params_.mfmPhaseReset);
+        mfm_.setOversampling(params_.mfmOversample);
     }
 
     if (shared.stopRequested.load(std::memory_order_acquire))
@@ -165,6 +186,7 @@ void AudioEngine::applyPendingState(SharedState& shared)
         env_.noteOff();
         fm_.noteOff();
         dxfm_.noteOff();
+        mfm_.noteOff();
         gainSmoother_.setTarget(0.0f);
         shared.stopRequested.store(false, std::memory_order_release);
     }
@@ -220,6 +242,11 @@ void AudioEngine::applyPendingState(SharedState& shared)
         if (params_.source == SourceType::DXFM)
             dxfm_.noteOn(baseFreq_);
 
+        // MatrixFM: pitch is pushed every sample in process() (portamento,
+        // LFO / FG pitch, pitch envelope), so only the note starts here.
+        if (params_.source == SourceType::MatrixFM)
+            mfm_.noteOn(1.0f);
+
         // Karplus-Strong: re-pluck on note-on. Pitch/decay/damping/exciter
         // are also applied per-sample inside process() (for modulation), but
         // pluck() takes the exciter level and sizes its DC correction to the
@@ -251,6 +278,7 @@ void AudioEngine::applyPendingState(SharedState& shared)
         env_.noteOff();
         fm_.noteOff();
         dxfm_.noteOff();
+        mfm_.noteOff();
         // BowedString: release the bow on note-off; loop rings out under
         // damping-controlled decay.
         if (params_.source == SourceType::Bowed)
@@ -301,6 +329,8 @@ void AudioEngine::applyPendingState(SharedState& shared)
                     fm_.noteOn(freq);
                 if (params_.source == SourceType::DXFM)
                     dxfm_.noteOn(freq, seqVelocity_);
+                if (params_.source == SourceType::MatrixFM)
+                    mfm_.noteOn(seqVelocity_);
                 if (params_.source == SourceType::KarplusStrong)
                     pluckKarplus(freq);
                 if (params_.source == SourceType::Modal)
@@ -316,6 +346,7 @@ void AudioEngine::applyPendingState(SharedState& shared)
                 env_.noteOff();
                 fm_.noteOff();
                 dxfm_.noteOff();
+                mfm_.noteOff();
                 seqGateOpen_ = false;
             }
         }
@@ -342,6 +373,7 @@ void AudioEngine::advanceSequencer()
         env_.noteOff();
         fm_.noteOff();
         dxfm_.noteOff();
+        mfm_.noteOff();
         // When envelope is on, the ADSR release handles the fade —
         // don't ramp gain to avoid direction-change clicks.
         // When envelope is off, the gain smoother is the only amplitude
@@ -392,6 +424,8 @@ void AudioEngine::advanceSequencer()
             fm_.noteOn(freq);
         if (params_.source == SourceType::DXFM)
             dxfm_.noteOn(freq, seqVelocity_);
+        if (params_.source == SourceType::MatrixFM)
+            mfm_.noteOn(seqVelocity_);
         if (params_.source == SourceType::KarplusStrong)
             pluckKarplus(freq);
         if (params_.source == SourceType::Modal)
@@ -404,6 +438,7 @@ void AudioEngine::advanceSequencer()
         env_.noteOff();
         fm_.noteOff();
         dxfm_.noteOff();
+        mfm_.noteOff();
         if (!params_.envelopeEnabled)
             gainSmoother_.setTarget(0.0f);
         seqGateOpen_ = false;
@@ -574,6 +609,14 @@ std::pair<float, float> AudioEngine::process()
             // DXFMSynth.  Per-op ratios / levels / feedback are block-rate
             // (applyPendingState above).
             sample = dxfm_.process();
+            break;
+
+        case SourceType::MatrixFM:
+            // Base frequency every sample: portamento, LFO / FG pitch and the
+            // pitch envelope (kick drop) all land here; the primitive keeps
+            // its phases continuous.  Routing is block-rate (above).
+            mfm_.setFrequency(freq);
+            sample = mfm_.process();
             break;
 
         case SourceType::None:

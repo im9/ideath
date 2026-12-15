@@ -50,6 +50,7 @@ add_library(ideath STATIC
     src/LowPassGateVoice.cpp
     src/MultiShapeWavetable.cpp
     src/DXFMSynth.cpp
+    src/MatrixFM.cpp
     src/AllpassFilter.cpp
     src/Chorus.cpp
     src/Phaser.cpp
@@ -160,6 +161,7 @@ if(TN_DSP_BUILD_TESTS)
         tests/test_LowPassGate.cpp
         tests/test_MultiShapeWavetable.cpp
         tests/test_DXFMSynth.cpp
+        tests/test_MatrixFM.cpp
         tests/test_AllpassFilter.cpp
         tests/test_Chorus.cpp
         tests/test_Phaser.cpp
