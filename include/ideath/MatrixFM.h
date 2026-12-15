@@ -118,7 +118,9 @@ namespace ideath {
 ///
 /// ## Notes
 ///
-/// `noteOn` on a silent voice starts at once.  On a sounding voice it first
+/// `noteOn` on a silent voice starts at once — also during the 2× ring-out
+/// (see `isActive`), where the new hit adds onto the decimator's tail
+/// instead of starting from an empty filter.  On a sounding voice it first
 /// fades the output out with a 1 ms half-cosine (`kChokeSeconds`, the same
 /// 1 ms the library's ADSR retrigger uses; its largest gain step is
 /// π/(2·44) = 0.036 at 44.1 kHz, below the 0.063 a full-scale 440 Hz sine
