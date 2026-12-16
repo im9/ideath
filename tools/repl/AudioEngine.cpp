@@ -163,7 +163,11 @@ void AudioEngine::applyPendingState(SharedState& shared)
         // the kind parameters glide inside the primitive (and return early
         // when unchanged), so pushing all of them on every parameter update
         // is click-free; a kind change on a sounding voice waits for the
-        // next note.
+        // next note.  Glide settings first: the values pushed below glide
+        // with them.
+        mfm_.setGlideTime(params_.mfmGlide);
+        mfm_.setRatioGlide(params_.mfmRatioGlide);
+        mfm_.setFrequencyGlideTime(params_.mfmFreqGlide);
         for (int op = 0; op < MatrixSynth6::kNumOperators; ++op)
         {
             for (int dst = 0; dst < MatrixSynth6::kNumOperators; ++dst)
@@ -259,9 +263,10 @@ void AudioEngine::applyPendingState(SharedState& shared)
             dxfm_.noteOn(baseFreq_);
 
         // MatrixFM: pitch is pushed every sample in process() (portamento,
-        // LFO / FG pitch, pitch envelope), so only the note starts here.
+        // LFO / FG pitch, pitch envelope), and the note starts there too,
+        // after the new note's frequency (see the source switch).
         if (params_.source == SourceType::MatrixFM)
-            mfm_.noteOn(1.0f);
+            mfmPendingVelocity_ = 1.0f;
 
         // Karplus-Strong: re-pluck on note-on. Pitch/decay/damping/exciter
         // are also applied per-sample inside process() (for modulation), but
@@ -346,7 +351,7 @@ void AudioEngine::applyPendingState(SharedState& shared)
                 if (params_.source == SourceType::DXFM)
                     dxfm_.noteOn(freq, seqVelocity_);
                 if (params_.source == SourceType::MatrixFM)
-                    mfm_.noteOn(seqVelocity_);
+                    mfmPendingVelocity_ = seqVelocity_;
                 if (params_.source == SourceType::KarplusStrong)
                     pluckKarplus(freq);
                 if (params_.source == SourceType::Modal)
@@ -441,7 +446,7 @@ void AudioEngine::advanceSequencer()
         if (params_.source == SourceType::DXFM)
             dxfm_.noteOn(freq, seqVelocity_);
         if (params_.source == SourceType::MatrixFM)
-            mfm_.noteOn(seqVelocity_);
+            mfmPendingVelocity_ = seqVelocity_;
         if (params_.source == SourceType::KarplusStrong)
             pluckKarplus(freq);
         if (params_.source == SourceType::Modal)
@@ -630,8 +635,17 @@ std::pair<float, float> AudioEngine::process()
         case SourceType::MatrixFM:
             // Base frequency every sample: portamento, LFO / FG pitch and the
             // pitch envelope (kick drop) all land here; the primitive keeps
-            // its phases continuous.  Routing is block-rate (above).
+            // its phases continuous (and glides to it when `mfglide freq`
+            // is above 0).  Routing is block-rate (above).  A note start
+            // waits for this sample's frequency: noteOn takes every glide at
+            // its target, so the note starts on its own pitch instead of
+            // gliding from the previous note's.
             mfm_.setFrequency(freq);
+            if (mfmPendingVelocity_ >= 0.0f)
+            {
+                mfm_.noteOn(mfmPendingVelocity_);
+                mfmPendingVelocity_ = -1.0f;
+            }
             sample = mfm_.process();
             break;
 

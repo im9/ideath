@@ -65,7 +65,8 @@ ideath REPL commands:
                                 loops too). Operators 1-6; op 1 is the only
                                 carrier until mfout says otherwise; all are
                                 sines (= MatrixFM) until mfkind / mfshape.
-                                Matrix / outputs / levels glide 10 ms.
+                                Matrix / outputs / levels glide 10 ms
+                                (mfglide).
   mfmod <src> <dst> <amount>    Edge amount 0-1, mapped by dst's kind: tone
                                 phase (1 = 4pi rad), noise centre deviation,
                                 ring depth, fold / filter input gain.
@@ -90,6 +91,11 @@ ideath REPL commands:
                                 Op frequency ratio (0.5-32), detune, level 0-1
   mfenv <op|all> <A> <D> <S> <R>  Op ADSR (seconds, each ≤ 30; sustain 0-1)
   mfvel <op|all> <sens>         Op velocity sensitivity 0-1 (next note)
+  mfglide <seconds>             Glide time of live changes (0-30 s, default
+                                0.01): matrix, outputs, levels, shape, fold,
+                                filter; ratios / detunes with mfglide ratio on
+  mfglide ratio <on|off>        Ratio / detune changes glide in octaves
+  mfglide freq <seconds>        Base frequency glide in octaves (0 = at once)
   mfreset <on|off>              Reset op phases on every note (default on)
   mfos <on|off>                 2x oversampling (less alias for high index /
                                 ratio; 11-sample delay; taken when silent)
@@ -602,6 +608,27 @@ bool parseCommand(const std::string& line, SharedState& shared)
             if (tokens.size() > 3)
                 shared.staging.mfmPitchFall[o] =
                     std::clamp(parseFloat(tokens[3], 0.05f), 0.0f, MatrixSynth6::kMaxPitchFall);
+        }
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "mfglide")
+    {
+        // mfglide <seconds> | mfglide ratio <on|off> | mfglide freq <seconds>
+        auto& st = shared.staging;
+        if (tokens.size() == 2 && tokens[1] != "ratio" && tokens[1] != "freq")
+            st.mfmGlide = std::clamp(parseFloat(tokens[1], MatrixSynth6::kSmoothingSeconds), 0.0f,
+                                     MatrixSynth6::kMaxGlideSeconds);
+        else if (tokens.size() == 3 && tokens[1] == "ratio" && (tokens[2] == "on" || tokens[2] == "off"))
+            st.mfmRatioGlide = tokens[2] == "on";
+        else if (tokens.size() == 3 && tokens[1] == "freq")
+            st.mfmFreqGlide = std::clamp(parseFloat(tokens[2], 0.0f), 0.0f, MatrixSynth6::kMaxGlideSeconds);
+        else
+        {
+            std::cout << "Usage: mfglide <seconds 0-30>  |  mfglide ratio <on|off>  |  mfglide freq <seconds 0-30>"
+                      << std::endl;
+            return true;
         }
         shared.paramsReady.store(true, std::memory_order_release);
         return true;

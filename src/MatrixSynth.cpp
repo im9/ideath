@@ -133,8 +133,8 @@ BasicMatrixSynth<N>::BasicMatrixSynth()
     tables_ = shapeTables();
     for (auto& x : ext_)
     {
-        x.foldGain.value = x.foldGain.target = 1.0f;
-        x.modeWeight[0].value = x.modeWeight[0].target = 1.0f;
+        x.foldGain.set(1.0f);
+        x.modeWeight[0].set(1.0f);
     }
     this->prepare(44100.0f);
 }

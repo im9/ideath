@@ -31,9 +31,8 @@ constexpr float kPi = 3.14159265358979323846f;
 template <int N, class D>
 MatrixVoiceCore<N, D>::MatrixVoiceCore()
 {
-    out_[0].value = out_[0].target = 1.0f;
-    for (auto& l : level_)
-        l.value = l.target = 1.0f;
+    out_[0].set(1.0f);
+    for (auto& l : level_) l.set(1.0f);
 }
 
 template <int N, class D>
@@ -50,7 +49,10 @@ template <int N, class D>
 void MatrixVoiceCore<N, D>::applyRate()
 {
     rate_ = sampleRate_ * static_cast<float>(factor_);
-    glideSamples_ = std::max(1, static_cast<int>(std::lround(kSmoothingSeconds * rate_)));
+    glideSamples_ = std::max(1, static_cast<int>(std::lround(glideSeconds_ * rate_)));
+    freqGlideSamples_ = freqGlideSeconds_ > 0.0f
+                            ? std::max(1, static_cast<int>(std::lround(freqGlideSeconds_ * rate_)))
+                            : 0;
     chokeSamples_ = std::max(1, static_cast<int>(std::lround(kChokeSeconds * rate_)));
     for (auto& op : ops_)
     {
@@ -83,6 +85,7 @@ void MatrixVoiceCore<N, D>::reset()
     for (auto& g : out_) g.snap();
     for (auto& g : level_) g.snap();
     derived().snapGlides();
+    snapPitch();
     glideTicks_ = 0;
     landRouting();
     chokePos_ = -1;
@@ -100,9 +103,56 @@ void MatrixVoiceCore<N, D>::reset()
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setFrequency(float hz)
 {
-    baseFreq_ = std::clamp(hz, 0.0f, 0.45f * sampleRate_);
-    const double base = static_cast<double>(baseFreq_) / rate_;
-    for (auto& op : ops_) op.phaseInc = base * op.freqFactor;
+    const float f = std::clamp(hz, 0.0f, 0.45f * sampleRate_);
+    if (freqGlideSamples_ == 0)
+    {
+        // At once (the default): one multiply per operator.
+        baseFreq_ = f;
+        freqLog_.remaining = 0;
+        baseInc_ = static_cast<double>(baseFreq_) / rate_;
+        refreshIncrements();
+        return;
+    }
+    if (f == baseFreq_) return; // already there or on the way
+    // The frequency in effect: a glide's current value, else the last
+    // target (landed).
+    const bool moving = freqLog_.remaining > 0;
+    const double from = moving ? std::exp2(freqLog_.pos) : static_cast<double>(baseFreq_);
+    baseFreq_ = f;
+    if (from <= 0.0 || f <= 0.0f)
+    {
+        // No octave path from or to 0 Hz: at once.
+        freqLog_.remaining = 0;
+        baseInc_ = static_cast<double>(baseFreq_) / rate_;
+        refreshIncrements();
+        return;
+    }
+    // On an idle voice the glide is not rendered and the next note start
+    // snaps it, so the change applies at once there.
+    if (!moving) freqLog_.pos = std::log2(from);
+    freqLog_.start(std::log2(f), freqGlideSamples_);
+}
+
+template <int N, class D>
+void MatrixVoiceCore<N, D>::setFrequencyGlideTime(float seconds)
+{
+    freqGlideSeconds_ = std::clamp(seconds, 0.0f, kMaxGlideSeconds);
+    freqGlideSamples_ = freqGlideSeconds_ > 0.0f
+                            ? std::max(1, static_cast<int>(std::lround(freqGlideSeconds_ * rate_)))
+                            : 0;
+}
+
+template <int N, class D>
+void MatrixVoiceCore<N, D>::setGlideTime(float seconds)
+{
+    glideSeconds_ = std::clamp(seconds, 0.0f, kMaxGlideSeconds);
+    glideSamples_ = std::max(1, static_cast<int>(std::lround(glideSeconds_ * rate_)));
+}
+
+template <int N, class D>
+void MatrixVoiceCore<N, D>::refreshIncrements()
+{
+    for (auto& op : ops_) op.phaseInc = baseInc_ * op.freqFactor;
 }
 
 template <int N, class D>
@@ -110,7 +160,66 @@ void MatrixVoiceCore<N, D>::updatePhaseIncrements()
 {
     for (auto& op : ops_)
         op.freqFactor = op.ratio * std::pow(2.0, op.detuneCents / 1200.0);
-    setFrequency(baseFreq_);
+    // Called with the voice silent (a rate change): pitch glides land.
+    pitchBits_ = 0;
+    freqLog_.remaining = 0;
+    baseInc_ = static_cast<double>(baseFreq_) / rate_;
+    refreshIncrements();
+}
+
+template <int N, class D>
+void MatrixVoiceCore<N, D>::retune(int i)
+{
+    Operator& op = ops_[i];
+    const unsigned bit = 1u << i;
+    if (!ratioGlide_)
+    {
+        // At once: the same factor and increment updatePhaseIncrements
+        // computes, for this operator only (the others are unchanged).
+        pitchBits_ &= ~bit;
+        op.freqFactor = op.ratio * std::pow(2.0, op.detuneCents / 1200.0);
+        op.phaseInc = baseInc_ * op.freqFactor;
+        return;
+    }
+    if (!(pitchBits_ & bit)) op.pitch.pos = std::log2(op.freqFactor);
+    op.pitch.start(std::log2(op.ratio) + op.detuneCents / 1200.0f, glideSamples_);
+    pitchBits_ |= bit;
+    glideTicks_ = std::max(glideTicks_, glideSamples_);
+}
+
+template <int N, class D>
+void MatrixVoiceCore<N, D>::tickPitch()
+{
+    for (int i = 0; i < kNumOperators; ++i)
+    {
+        if (!(pitchBits_ & (1u << i))) continue;
+        Operator& op = ops_[i];
+        op.pitch.tick();
+        if (op.pitch.remaining == 0)
+        {
+            // Landed: exactly the factor of a change made at once.
+            pitchBits_ &= ~(1u << i);
+            op.freqFactor = op.ratio * std::pow(2.0, op.detuneCents / 1200.0);
+        }
+        else
+        {
+            op.freqFactor = std::exp2(op.pitch.pos);
+        }
+        op.phaseInc = baseInc_ * op.freqFactor;
+    }
+}
+
+template <int N, class D>
+void MatrixVoiceCore<N, D>::snapPitch()
+{
+    if (pitchBits_ == 0 && freqLog_.remaining == 0) return;
+    for (int i = 0; i < kNumOperators; ++i)
+        if (pitchBits_ & (1u << i))
+            ops_[i].freqFactor = ops_[i].ratio * std::pow(2.0, ops_[i].detuneCents / 1200.0);
+    pitchBits_ = 0;
+    freqLog_.remaining = 0;
+    baseInc_ = static_cast<double>(baseFreq_) / rate_;
+    refreshIncrements();
 }
 
 // --- Notes ---------------------------------------------------------------
@@ -200,6 +309,7 @@ void MatrixVoiceCore<N, D>::restart()
     for (auto& g : out_) g.snap();
     for (auto& g : level_) g.snap();
     derived().snapGlides();
+    snapPitch();
     glideTicks_ = 0;
     landRouting();
     for (auto& op : ops_)
@@ -234,10 +344,9 @@ void MatrixVoiceCore<N, D>::setGlide(Glide& g, float target)
     // On an idle voice the glide is not rendered and the next note start
     // (restart) snaps it to the target, so the change applies at once.
     if (target == g.target) return;
-    g.target = target;
-    g.step = (target - g.value) / static_cast<float>(glideSamples_);
-    g.remaining = glideSamples_;
-    glideTicks_ = glideSamples_;
+    g.start(target, glideSamples_);
+    // A glide already moving may end later (the glide time was longer).
+    glideTicks_ = std::max(glideTicks_, glideSamples_);
 }
 
 template <int N, class D>
@@ -298,7 +407,7 @@ void MatrixVoiceCore<N, D>::setRatio(int op, float ratio)
     const float r = std::clamp(ratio, kMinRatio, kMaxRatio);
     if (r == ops_[op].ratio) return;
     ops_[op].ratio = r;
-    updatePhaseIncrements();
+    retune(op);
 }
 
 template <int N, class D>
@@ -308,7 +417,7 @@ void MatrixVoiceCore<N, D>::setDetune(int op, float cents)
     const float c = std::clamp(cents, -kMaxDetuneCents, kMaxDetuneCents);
     if (c == ops_[op].detuneCents) return;
     ops_[op].detuneCents = c;
-    updatePhaseIncrements();
+    retune(op);
 }
 
 template <int N, class D>
@@ -433,7 +542,15 @@ float MatrixVoiceCore<N, D>::renderSample()
         for (auto& g : out_) g.tick();
         for (auto& g : level_) g.tick();
         derived().tickGlides();
+        if (pitchBits_ != 0) tickPitch();
         if (glideTicks_ == 0) landRouting();
+    }
+    if (freqLog_.remaining > 0)
+    {
+        freqLog_.tick();
+        baseInc_ = freqLog_.remaining == 0 ? static_cast<double>(baseFreq_) / rate_
+                                           : std::exp2(freqLog_.pos) / rate_;
+        refreshIncrements();
     }
 
     if (offCountdown_ == 0)

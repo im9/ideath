@@ -92,6 +92,7 @@ private:
     MultiShapeWavetable multiwt_;
     DXFMSynth dxfm_;
     MatrixSynth6 mfm_;
+    float mfmPendingVelocity_ = -1.0f; // note start for mfm_ at the next sample (−1: none)
     Chorus chorus_;
     Phaser phaser_;
 

@@ -43,7 +43,8 @@ enum class MatrixFilterMode
 /// envelope option and its own pitch envelope.  Built on the same voice
 /// machinery as `BasicMatrixFM` (MatrixVoiceCore): per-operator ratio,
 /// detune, level, ADSR, velocity sensitivity, outputs normalised by
-/// max(1, Σ output), 10 ms glides, phase reset, the 1 ms retrigger fade, 2×
+/// max(1, Σ output), glides (time set by `setGlideTime`, 10 ms by default;
+/// opt-in pitch glides), phase reset, the 1 ms retrigger fade, 2×
 /// oversampling and idle detection all behave as documented in MatrixFM.h.
 /// `MatrixSynth` has 4 operators, `MatrixSynth6` has 6.
 ///
@@ -118,12 +119,12 @@ enum class MatrixFilterMode
 ///   on Σ d·x; cutoff = the operator's frequency (ratio × base, detune and
 ///   pitch envelope included), clamped to [5 Hz, 0.45·rate]; resonance
 ///   0–1 → Q = 0.5·40^res (0.5 … 20); mode Low / Band / High, crossfaded
-///   over 10 ms on a change.  The output is normalised to unity peak gain
-///   (low and high by Q/√(1 − 1/(4Q²)) above Q = 1/√2, band by 1/Q), so a
-///   sine at any frequency comes out no louder than it went in.  Transients
-///   can exceed the input peak by the normalised filter's Σ|h|, at most
-///   2.5 over the cutoff × Q range (2.46, high-pass at Q ≈ 0.8, very low
-///   cutoff).  Silent with nothing routed.
+///   over the glide time on a change.  The output is normalised to unity
+///   peak gain (low and high by Q/√(1 − 1/(4Q²)) above Q = 1/√2, band by
+///   1/Q), so a sine at any frequency comes out no louder than it went in.
+///   Transients can exceed the input peak by the normalised filter's Σ|h|,
+///   at most 2.5 over the cutoff × Q range (2.46, high-pass at Q ≈ 0.8,
+///   very low cutoff).  Silent with nothing routed.
 ///
 /// Output bound: |out| ≤ max |y_i| (outputs are a convex combination).
 /// Tone, Noise and Ring are within ±1 whatever their inputs (Ring clamps
@@ -186,8 +187,9 @@ enum class MatrixFilterMode
 ///
 /// ## Live changes and staged notes
 ///
-/// A value set on a sounding voice behaves as in MatrixFM (glides over
-/// 10 ms, or applies at once where documented), except the kind: a kind
+/// A value set on a sounding voice behaves as in MatrixFM (glides over the
+/// glide time, or applies at once where documented; ratios, detunes and the
+/// base frequency glide in octaves once enabled), except the kind: a kind
 /// change on a sounding voice (or one still ringing out at 2×) waits for
 /// the next note start, or reset (switching what an operator is mid-note
 /// would be discontinuous); on an idle voice it applies at once.  The
@@ -202,7 +204,9 @@ enum class MatrixFilterMode
 /// note's attack starts with exactly those values (and gives the same
 /// samples a fresh voice set up with them would, phase reset on; at 2× the
 /// decimator still holds the fade's last samples, so the first 23 output
-/// samples also carry the old note's faded tail).  The
+/// samples also carry the old note's faded tail) — glide times and pitch
+/// glides included: a staged frequency or ratio starts the note at that
+/// value, and a live glide still moving is taken at its target.  The
 /// old note's fading tail keeps rendering with the live values: the voice
 /// holds two copies, the live set (the tail's) and the staged one, so
 /// staging costs a store per value and applying it at the note start a
@@ -246,7 +250,7 @@ public:
     BasicMatrixSynth();
 
     // --- Routing ---
-    /// Edge amount, clamped to [0, 1] (see "Edges").  Glides (10 ms).
+    /// Edge amount, clamped to [0, 1] (see "Edges").  Glides (glide time).
     void setModulation(int src, int dst, float amount);
     float getModulation(int src, int dst) const;
 
@@ -258,19 +262,20 @@ public:
     /// reported until it applies).
     Kind getKind(int op) const;
     /// Wave shape, clamped to [0, 1]: 0 sine, ⅓ triangle, ⅔ saw, 1 square.
-    /// Tone, Ring and Fold.  Glides (10 ms).
+    /// Tone, Ring and Fold.  Glides (glide time).
     void setShape(int op, float shape);
     /// Noise band width as a fraction of the centre, clamped to
     /// [0.01, 4].  Applies at once (it sets the rate random values are
     /// drawn at; the signal stays continuous).
     void setNoiseWidth(int op, float width);
-    /// Fold gain G, clamped to [1, 16].  Glides (10 ms).
+    /// Fold gain G, clamped to [1, 16].  Glides (glide time).
     void setFoldGain(int op, float gain);
-    /// Fold bias, clamped to [−1, 1].  Glides (10 ms).
+    /// Fold bias, clamped to [−1, 1].  Glides (glide time).
     void setFoldBias(int op, float bias);
-    /// Filter resonance, clamped to [0, 1] → Q 0.5 … 20.  Glides (10 ms).
+    /// Filter resonance, clamped to [0, 1] → Q 0.5 … 20.  Glides (glide
+    /// time).
     void setFilterResonance(int op, float resonance);
-    /// Filter response; the change crossfades over 10 ms.
+    /// Filter response; the change crossfades over the glide time.
     void setFilterMode(int op, FilterMode mode);
 
     // --- Envelope options ---

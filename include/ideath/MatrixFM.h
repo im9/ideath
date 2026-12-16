@@ -108,29 +108,62 @@ namespace ideath {
 /// ## Live rewiring (click-free)
 ///
 /// Matrix entries, outputs and operator levels glide linearly to a new value
-/// over `kSmoothingSeconds` = 10 ms: long enough to sit inside the 5–10 ms
-/// on/off ramps commonly used to keep a switched tone free of audible
-/// transients, short enough to stay within the ≈ 10 ms of control latency a
-/// player does not notice.  Allowed step: a glided value moves by |Δ|/N
-/// per sample (N = samples in 10 ms), and that is the step it adds where
-/// it acts — an index or feedback glide ≤ |Δ|/N rad on the phase of the
-/// operator it feeds, a level glide ≤ |Δ|/N on that operator's output, an
-/// output glide ≤ 2·|Δ|/N on the voice output (through the
-/// normalisation).  Even a full-range index move (kMaxModIndex) adds
-/// ≤ 4π/441 = 0.0285 rad per sample at 44.1 kHz, the slope a full-scale
-/// 200 Hz sine already has.  Further downstream it is scaled like any
-/// change of that operator: by the index of each modulation edge it passes
-/// (a modulator's level glide moves its target's phase by ≤ mod·|Δ|/N) and
-/// by 1/(1 − β) through self-feedback below β = 1.  While the voice is
-/// idle values apply at once at the next note.  Ratio, detune and
-/// `setFrequency` only change phase increments, so the phase stays
-/// continuous and they need no glide; velocity sensitivity is taken at the
-/// next note start.  Envelope times and sustain apply to the stage in
-/// progress (AdsrEnvelope) and do not glide: a sustain change while an
-/// operator sits at its sustain level moves that level at once (a step,
-/// like any AdsrEnvelope) — also for an operator that has decayed to
-/// sustain 0, as long as the voice still sounds; once the voice is idle
-/// (see `isActive`) nothing changes until the next note.
+/// over the glide time, `kSmoothingSeconds` = 10 ms by default: long enough
+/// to sit inside the 5–10 ms on/off ramps commonly used to keep a switched
+/// tone free of audible transients, short enough to stay within the ≈ 10 ms
+/// of control latency a player does not notice.  Allowed step: a glided
+/// value moves by |Δ|/N per sample (N = samples in the glide time), and
+/// that is the step it adds where it acts — an index or feedback glide
+/// ≤ |Δ|/N rad on the phase of the operator it feeds, a level glide ≤ |Δ|/N
+/// on that operator's output, an output glide ≤ 2·|Δ|/N on the voice output
+/// (through the normalisation).  Even a full-range index move
+/// (kMaxModIndex) at 10 ms adds ≤ 4π/441 = 0.0285 rad per sample at
+/// 44.1 kHz, the slope a full-scale 200 Hz sine already has.  Further
+/// downstream it is scaled like any change of that operator: by the index
+/// of each modulation edge it passes (a modulator's level glide moves its
+/// target's phase by ≤ mod·|Δ|/N) and by 1/(1 − β) through self-feedback
+/// below β = 1.  While the voice is idle values apply at once at the next
+/// note.  Velocity sensitivity is taken at the next note start.  Envelope
+/// times and sustain apply to the stage in progress (AdsrEnvelope) and do
+/// not glide: a sustain change while an operator sits at its sustain level
+/// moves that level at once (a step, like any AdsrEnvelope) — also for an
+/// operator that has decayed to sustain 0, as long as the voice still
+/// sounds; once the voice is idle (see `isActive`) nothing changes until
+/// the next note.
+///
+/// ## Glide time and pitch glides
+///
+/// `setGlideTime(seconds)` (0–30 s) sets how long those glides take, to
+/// move a sounding note to another setting over tens of milliseconds to
+/// seconds without the caller recomputing every value each block.  Each
+/// glide keeps the end it was started with; a new target mid-glide starts a
+/// new glide from the current value, so nothing jumps.  A target set every
+/// sample therefore follows like a one-pole lag with time constant N: each
+/// sample moves (target − value)/N.  Glides run in double and are computed
+/// from the target and the samples left (not accumulated), so neither a
+/// long glide nor a lag stalls on float resolution: the value read stays
+/// within half a float step of its line.
+///
+/// Ratio, detune and `setFrequency` only change phase increments, so the
+/// phase stays continuous and by default they apply at once (frequency:
+/// safe to call every sample).  They can glide too, at a constant rate in
+/// octaves — ratio 1 → 4 passes 2 half-way, as pitch is heard:
+///   - `setRatioGlide(true)`: ratio and detune changes glide over the glide
+///     time, with the rest of the timbre (a ratio is part of it);
+///   - `setFrequencyGlideTime(seconds)`: base frequency changes glide over
+///     their own time, 0 (at once) by default.  Kept apart from the glide
+///     time because the frequency is often driven every sample by the
+///     caller (its own glide, vibrato, a pitch envelope), where a glide
+///     would lag it, while the timbre glides.
+/// Both work through the phase increments, so they never step the signal.
+/// Nothing glides on an idle voice or into a note start: a note starts on
+/// every target, and values staged for the next note (MatrixSynth's
+/// `next()`) apply there without a glide.  So set a note's values before
+/// its `noteOn`: from silence the note starts at once, and a change made
+/// after that is a live change that glides (on a sounding voice, changes
+/// made during the 1 ms retrigger fade are still taken by the restart; see
+/// Notes).  While nothing moves, the glides cost two counter checks per
+/// sample.
 ///
 /// ## Notes
 ///
@@ -172,7 +205,8 @@ public:
     BasicMatrixFM();
 
     /// Phase deviation in radians that `src` puts on `dst`, clamped to
-    /// [0, kMaxModIndex].  src == dst is self-feedback.  Glides (10 ms).
+    /// [0, kMaxModIndex].  src == dst is self-feedback.  Glides (glide
+    /// time).
     void setModulation(int src, int dst, float radians);
     float getModulation(int src, int dst) const;
 
