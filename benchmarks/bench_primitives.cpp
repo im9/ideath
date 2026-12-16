@@ -10,6 +10,7 @@
 #include <ideath/FMSynth.h>
 #include <ideath/DXFMSynth.h>
 #include <ideath/MatrixFM.h>
+#include <ideath/MatrixSynth.h>
 #include <ideath/FeedbackBuffer.h>
 #include <ideath/FunctionGenerator.h>
 #include <ideath/GranularProcessor.h>
@@ -820,6 +821,133 @@ TEST_CASE("Bench: MatrixFM", "[bench]")
 {
     benchMatrixFM<ideath::MatrixFM>("MatrixFM");
     benchMatrixFM<ideath::MatrixFM6>("MatrixFM6");
+}
+
+namespace {
+
+// MatrixSynth6 with the MatrixFM drum patch, every operator a Tone at
+// shape 0 (amounts = radians / kMaxModIndex): the same samples as
+// MatrixFM6, so the difference is the cost of the extended operator.
+void configureMatrixSynthSine(ideath::MatrixSynth6& s)
+{
+    s.prepare(kSR);
+    const float k = ideath::MatrixSynth6::kMaxModIndex;
+    for (int op = 0; op < 6; ++op)
+    {
+        s.setRatio(op, 1.0f + 0.73f * static_cast<float>(op));
+        s.setAttack(op, 0.001f);
+        s.setDecay(op, 0.1f);
+        s.setSustain(op, 0.5f);
+        s.setRelease(op, 0.2f);
+    }
+    s.setModulation(1, 0, 3.0f / k);
+    s.setModulation(2, 0, 1.5f / k);
+    s.setModulation(3, 1, 2.0f / k);
+    s.setModulation(2, 2, 0.8f / k);
+    s.noteOn(1.0f);
+}
+
+// One operator of every kind sounding: Tone (shape 0.5, between triangle
+// and saw: two table reads at two levels) phase-modulated by a sine, Noise
+// into a resonant Filter, Ring and Fold fed by the Tone; Tone, Fold and
+// Filter heard.  Every operator sustains, so every path runs every sample.
+// `variant` 1 moves every value slightly and makes operator 5 a Ring, so
+// alternating variants changes every staged value (no setter returns early).
+template <class T>
+void mixedMatrixSynthPatch(T& t, int variant = 0)
+{
+    using K = ideath::MatrixKind;
+    const float v = 0.01f * static_cast<float>(variant);
+    const K kinds[6] = { K::Tone, K::Noise, K::Ring, K::Fold, K::Filter, variant ? K::Ring : K::Tone };
+    for (int op = 0; op < 6; ++op)
+    {
+        t.setKind(op, kinds[op]);
+        t.setRatio(op, 1.0f + 0.73f * static_cast<float>(op) + v);
+        t.setAttack(op, 0.001f + v * 0.01f);
+        t.setDecay(op, 0.1f + v);
+        t.setSustain(op, 0.5f + v);
+        t.setRelease(op, 0.2f + v);
+        t.setOutput(op, op == 0 || op == 3 || op == 4 ? 1.0f - v : 0.0f);
+    }
+    t.setShape(0, 0.5f + v);
+    t.setShape(2, 0.8f + v);
+    t.setShape(3, v);
+    t.setNoiseWidth(1, 0.2f + v);
+    t.setFoldGain(3, 3.0f + v);
+    t.setFoldBias(3, 0.2f + v);
+    t.setFilterResonance(4, 0.6f + v);
+    t.setModulation(5, 0, 0.2f + v);
+    t.setModulation(1, 4, 1.0f - v);
+    t.setModulation(0, 2, 0.8f + v);
+    t.setModulation(2, 3, 0.5f + v);
+}
+
+} // namespace
+
+TEST_CASE("Bench: MatrixSynth", "[bench]")
+{
+    ideath::MatrixSynth6 sine;
+    configureMatrixSynthSine(sine);
+    BENCHMARK("MatrixSynth6::process (all-sine drum, setFrequency/sample)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+        {
+            sine.setFrequency(60.0f + static_cast<float>(i));
+            acc += sine.process();
+        }
+        return acc;
+    };
+
+    ideath::MatrixSynth6 mixed;
+    mixed.prepare(kSR);
+    mixedMatrixSynthPatch(mixed);
+    mixed.setFrequency(110.0f);
+    mixed.noteOn(1.0f);
+    BENCHMARK("MatrixSynth6::process (mixed kinds)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+            acc += mixed.process();
+        return acc;
+    };
+
+    ideath::MatrixSynth6 mixed2x;
+    mixed2x.setOversampling(true);
+    mixed2x.prepare(kSR);
+    mixedMatrixSynthPatch(mixed2x);
+    mixed2x.setFrequency(110.0f);
+    mixed2x.noteOn(1.0f);
+    BENCHMARK("MatrixSynth6::process (mixed kinds, 2x oversampling)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+            acc += mixed2x.process();
+        return acc;
+    };
+
+    // Restage every value of the mixed patch and retrigger once per block
+    // (a per-step patch on every hit): staging writes, the apply pass at the
+    // note start and the 1 ms retrigger fade, amortised over the block.
+    // The two variants alternate, so every staged value differs from the
+    // live one and every setter does its full work (kind change included).
+    ideath::MatrixSynth6 restaged;
+    restaged.prepare(kSR);
+    mixedMatrixSynthPatch(restaged);
+    restaged.setFrequency(110.0f);
+    restaged.noteOn(1.0f);
+    int variant = 0;
+    BENCHMARK("MatrixSynth6::process (mixed, restage all + noteOn per block)")
+    {
+        variant ^= 1;
+        mixedMatrixSynthPatch(restaged.next(), variant);
+        restaged.next().setFrequency(110.0f + static_cast<float>(variant));
+        restaged.noteOn(1.0f);
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+            acc += restaged.process();
+        return acc;
+    };
 }
 
 TEST_CASE("Bench: Voice", "[bench]")
