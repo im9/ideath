@@ -1,7 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/Envelope.h>
+#include <algorithm>
 #include <cmath>
+#include <vector>
 
 using Catch::Matchers::WithinAbs;
 
@@ -764,4 +766,268 @@ TEST_CASE("Envelope: extreme parameter combinations stay bounded", "[env][stabil
             REQUIRE(v <= 1.0f);
         }
     }
+}
+
+// ---- AdsrEnvelope loop ----
+//
+// Loop timing (Envelope.h, setLoop): from a peak (level 1, the sample the
+// attack ends) the decay runs until diff = (1 − S)·c^k ≤ 0.001·(1 − S),
+// c = exp(−6.9078 / D) with D = decay·sr samples, i.e. k ≥ D·ln(1000)/6.9078;
+// the attack then resumes from L = S + 0.001·(1 − S) in that same sample and
+// reaches 1 after ceil((1 − L)·A) samples (A = attack·sr, rate 1/A per
+// sample).  Period = ceil(D·ln(1000)/6.9078) + ceil((1 − L)·A).  Each ceil
+// can land one sample either way through float rounding: c^k carries a
+// relative error ≤ k·2^-24 (1.3e-4 at k = 2205), i.e. ≤ 1.3e-4 / |ln c|
+// = 0.04 samples of crossing time, and the attack sums ≈ 350 float steps;
+// either can cross an integer when the exact value sits that close to one,
+// so periods are held to ±2 samples.
+
+namespace {
+
+int loopPeriodSamples(float attackSec, float decaySec, float sustain)
+{
+    const double A = attackSec * kSampleRate;
+    const double D = decaySec * kSampleRate;
+    const double L = sustain + 0.001 * (1.0 - sustain);
+    return static_cast<int>(std::ceil(D * std::log(1000.0) / 6.9078)
+                            + std::ceil((1.0 - L) * A));
+}
+
+} // namespace
+
+TEST_CASE("ADSR loop: cycles attack → decay with the predicted period", "[env][adsr][loop]")
+{
+    const float attack = 0.01f, decay = 0.05f, sustain = 0.2f;
+    ideath::AdsrEnvelope env;
+    env.prepare(kSampleRate);
+    env.setAttack(attack);
+    env.setDecay(decay);
+    env.setSustain(sustain);
+    env.setRelease(0.05f);
+    env.setLoop(true);
+    env.noteOn();
+
+    std::vector<int> peaks;
+    float minLevel = 1.0f;
+    for (int n = 0; n < 5 * static_cast<int>(kSampleRate); ++n)
+    {
+        const float v = env.process();
+        if (v == 1.0f) peaks.push_back(n);
+        if (peaks.size() >= 2) minLevel = std::min(minLevel, v);
+        REQUIRE(env.getStage() != ideath::AdsrEnvelope::Stage::Sustain);
+    }
+    const int expected = loopPeriodSamples(attack, decay, sustain);
+    REQUIRE(peaks.size() > 10);
+    for (size_t i = 1; i < peaks.size(); ++i)
+        REQUIRE(std::abs((peaks[i] - peaks[i - 1]) - expected) <= 2);
+    // The floor is L = S + 0.001·(1 − S): the turn happens at the first
+    // decay value at or below it, one decay step past the crossing at most,
+    // and a decay step there is ≤ 0.001·(1 − S)·(1 − c) — below 1e-5.
+    const float L = sustain + 0.001f * (1.0f - sustain);
+    REQUIRE_THAT(minLevel, WithinAbs(L, 1e-5));
+}
+
+TEST_CASE("ADSR loop: note-off stops the loop and the envelope goes idle", "[env][adsr][loop]")
+{
+    ideath::AdsrEnvelope env;
+    env.prepare(kSampleRate);
+    env.setAttack(0.005f);
+    env.setDecay(0.02f);
+    env.setSustain(0.0f);
+    env.setRelease(0.05f);
+    env.setLoop(true);
+    env.noteOn();
+    // Gate off mid-way through the second decay: attack 5 ms, decay to its
+    // −60 dB turn 20 ms (→ 25 ms), second attack from 0.001 ≈ 5 ms (→ 30 ms
+    // peak), then 7 ms of decay: level ≈ e^(−6.9078·7/20) ≈ 0.09 at 37 ms.
+    float last = 0.0f;
+    for (int n = 0; n < static_cast<int>(0.037f * kSampleRate); ++n) last = env.process();
+    REQUIRE(env.getStage() == ideath::AdsrEnvelope::Stage::Decay);
+    env.noteOff();
+    const float first = env.process();
+    // Release starts from the current level: the first release sample is
+    // last·releaseCoef, releaseCoef = exp(−6.9078 / (0.05·sr)) ≥ 0.9968, so
+    // it moves by at most (1 − 0.9968)·last.
+    REQUIRE(first <= last);
+    REQUIRE(last - first <= (1.0f - std::exp(-6.9078f / (0.05f * kSampleRate))) * last + 1e-7f);
+    // Idle within 10× the release time (file header: by then the level is
+    // far below the 1e-5 flush threshold); the loop never re-enters attack.
+    bool idle = false;
+    float prev = first;
+    for (int n = 0; n < static_cast<int>(0.5f * kSampleRate); ++n)
+    {
+        const float v = env.process();
+        REQUIRE(v <= prev); // monotonic release, no loop turn
+        prev = v;
+        if (!env.isActive()) { idle = true; break; }
+    }
+    REQUIRE(idle);
+}
+
+TEST_CASE("ADSR loop: off restores the held sustain; sustain 1 holds 1", "[env][adsr][loop]")
+{
+    ideath::AdsrEnvelope env;
+    env.prepare(kSampleRate);
+    env.setAttack(0.0f);
+    env.setDecay(0.01f);
+    env.setSustain(0.5f);
+    env.setLoop(true);
+    env.noteOn();
+    for (int n = 0; n < 2000; ++n) env.process();
+    env.setLoop(false);
+    // Decay to sustain: 1e-4 floor at (1 − S)·c^k < 1e-4 → k = D·ln(5000)/6.9078
+    // = 541 samples at D = 441; 2000 samples cover any position in a cycle.
+    for (int n = 0; n < 2000; ++n) env.process();
+    REQUIRE(env.getStage() == ideath::AdsrEnvelope::Stage::Sustain);
+    REQUIRE(env.process() == 0.5f);
+
+    ideath::AdsrEnvelope full;
+    full.prepare(kSampleRate);
+    full.setAttack(0.001f);
+    full.setDecay(0.01f);
+    full.setSustain(1.0f);
+    full.setLoop(true);
+    full.noteOn();
+    for (int n = 0; n < 200; ++n) full.process(); // past the 44-sample attack
+    for (int n = 0; n < 2000; ++n) REQUIRE(full.process() == 1.0f);
+}
+
+TEST_CASE("ADSR loop: a curved loop is continuous at the turn", "[env][adsr][loop]")
+{
+    // Curve +1 → exponent 2.  The looped attack's output is
+    // L + (1 − L)·u², u = (level − L)/(1 − L) rising by r/(1 − L) per sample
+    // (r = 1/A), so its slope is ≤ 2·r per sample; the decay step is
+    // (1 − S)·(1 − c) ≤ (1 − S)·6.9078/D.  A turn without normalisation
+    // would jump from L to L² (0.2 → 0.04 here).
+    const float attackSec = 0.01f, decaySec = 0.05f, sustain = 0.2f;
+    ideath::AdsrEnvelope env;
+    env.prepare(kSampleRate);
+    env.setAttack(attackSec);
+    env.setDecay(decaySec);
+    env.setSustain(sustain);
+    env.setCurve(1.0f);
+    env.setLoop(true);
+    env.noteOn();
+    const float r = 1.0f / (attackSec * kSampleRate);
+    const float decayStep = (1.0f - sustain) * 6.9078f / (decaySec * kSampleRate);
+    const float bound = std::max(2.0f * r, decayStep) + 1e-6f; // + float rounding of the formula
+    float prev = env.process();
+    for (int n = 0; n < static_cast<int>(kSampleRate); ++n)
+    {
+        const float v = env.process();
+        REQUIRE(std::abs(v - prev) <= bound);
+        prev = v;
+    }
+}
+
+namespace {
+
+/// The plain ADSR as it was before the loop option, transcribed (state
+/// machine, retrigger fade, curve shaping) so "loop off" is checked against
+/// the old arithmetic rather than against the new code.
+struct PlainAdsr
+{
+    enum class Stage { Idle, Retrigger, Attack, Decay, Sustain, Release };
+    float level = 0.0f, attackRate = 0.0f, decayCoef = 0.0f, sustain = 1.0f;
+    float releaseCoef = 0.0f, retriggerCoef = 0.0f, exponent = 1.0f, curve = 0.0f;
+    float releaseStart = 0.0f;
+    Stage stage = Stage::Idle;
+
+    static float coef(float t, float sr) { return std::exp(-6.9078f / std::max(1.0f, t * sr)); }
+    PlainAdsr(float sr, float a, float d, float s, float r, float c)
+    {
+        retriggerCoef = std::exp(-6.9078f / std::max(1.0f, 0.001f * sr));
+        attackRate = 1.0f / std::max(1.0f, a * sr);
+        decayCoef = coef(d, sr);
+        sustain = s;
+        releaseCoef = coef(r, sr);
+        curve = c;
+        exponent = std::pow(2.0f, c);
+    }
+    void noteOn()
+    {
+        if (stage != Stage::Idle && level > 0.001f)
+        {
+            if (stage != Stage::Release) releaseStart = level;
+            stage = Stage::Retrigger;
+        }
+        else
+            stage = Stage::Attack;
+    }
+    void noteOff()
+    {
+        if (stage != Stage::Idle)
+        {
+            releaseStart = level;
+            stage = Stage::Release;
+        }
+    }
+    float process()
+    {
+        switch (stage)
+        {
+            case Stage::Retrigger:
+                level *= retriggerCoef;
+                if (level < 0.001f) { level = 0.0f; stage = Stage::Attack; }
+                break;
+            case Stage::Attack:
+                level += attackRate;
+                if (level >= 1.0f) { level = 1.0f; stage = Stage::Decay; }
+                break;
+            case Stage::Decay:
+            {
+                const float diff = level - sustain;
+                if (diff < 1e-4f) { level = sustain; stage = Stage::Sustain; }
+                else level = sustain + diff * decayCoef;
+                break;
+            }
+            case Stage::Sustain: level = sustain; break;
+            case Stage::Release:
+                if (level < 1e-5f) { level = 0.0f; stage = Stage::Idle; }
+                else level *= releaseCoef;
+                break;
+            case Stage::Idle: level = 0.0f; break;
+        }
+        if (curve == 0.0f) return level;
+        if (stage == Stage::Attack) return std::pow(level, exponent);
+        if ((stage == Stage::Release || stage == Stage::Retrigger) && releaseStart > 0.0f)
+            return releaseStart * std::pow(level / releaseStart, exponent);
+        return level;
+    }
+};
+
+} // namespace
+
+TEST_CASE("ADSR loop: loop off is bit-identical to the plain envelope", "[env][adsr][loop]")
+{
+    // Against the transcribed pre-loop envelope, with and without a curve,
+    // over note-off, release retrigger, sustain retrigger and idle restart;
+    // one copy toggles the loop on and off first (it must leave no trace).
+    for (float curve : { 0.0f, 0.5f, -0.7f })
+        for (bool toggled : { false, true })
+        {
+            ideath::AdsrEnvelope env;
+            env.prepare(kSampleRate);
+            env.setAttack(0.003f);
+            env.setDecay(0.02f);
+            env.setSustain(0.4f);
+            env.setRelease(0.03f);
+            env.setCurve(curve);
+            if (toggled)
+            {
+                env.setLoop(true);
+                env.setLoop(false);
+            }
+            PlainAdsr ref(kSampleRate, 0.003f, 0.02f, 0.4f, 0.03f, curve);
+            env.noteOn();
+            ref.noteOn();
+            for (int n = 0; n < 40000; ++n)
+            {
+                if (n == 9000) { env.noteOff(); ref.noteOff(); }
+                if (n == 9100 || n == 14000) { env.noteOn(); ref.noteOn(); }
+                if (n == 20000) { env.noteOff(); ref.noteOff(); }
+                if (n == 35000) { env.noteOn(); ref.noteOn(); }
+                REQUIRE(env.process() == ref.process());
+            }
+        }
 }
