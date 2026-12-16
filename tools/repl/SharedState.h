@@ -6,7 +6,7 @@
 #include <ideath/ModalResonator.h>
 #include <ideath/MultiShapeWavetable.h>
 #include <ideath/DXFMSynth.h>
-#include <ideath/MatrixFM.h>
+#include <ideath/MatrixSynth.h>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -238,17 +238,21 @@ struct VoiceParams
     float dxfmLevels[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f }; // last op = single carrier
     float dxfmFeedback  = 0.0f;     // applied to the algorithm's feedback op
 
-    // MatrixFM6 (6 operators, routing as a modulation matrix).  Operators
-    // are numbered 1-6 in the commands, 0-5 here.  A 4-operator patch
-    // (commands' operators 5 and 6 left at output 0, unmodulated) sounds
-    // exactly as on MatrixFM.  Every field is pushed to the primitive at
-    // block rate (matrix / outputs / levels glide 10 ms inside it); the base
-    // frequency is pushed every sample so portamento, LFO and the pitch
-    // envelope (`penv`, a kick's pitch drop) reach it.  Defaults are the
-    // primitive's own: operator 1 the only carrier, no modulation.
-    static constexpr int kMfmOps = MatrixFM6::kNumOperators;
+    // MatrixSynth6 (6 operators, routing as a modulation matrix, each
+    // operator a Tone / Noise / Ring / Fold / Filter).  Operators are
+    // numbered 1-6 in the commands, 0-5 here.  With every operator a Tone
+    // at shape 0 it plays exactly what MatrixFM6 plays (edge amount × 4π =
+    // radians), and a 4-operator patch (operators 5 and 6 at output 0,
+    // unmodulated) exactly what MatrixFM plays.  Every field is pushed to
+    // the primitive at block rate (matrix / outputs / levels / shape / fold
+    // / resonance glide 10 ms inside it; a kind change on a sounding voice
+    // waits for the next note); the base frequency is pushed every sample
+    // so portamento, LFO and the pitch envelope (`penv`, a kick's pitch
+    // drop) reach it.  Defaults are the primitive's own: operator 1 the
+    // only carrier, every operator a sine, no modulation.
+    static constexpr int kMfmOps = MatrixSynth6::kNumOperators;
     static_assert(kMfmOps == 6, "the defaults below list one value per operator");
-    float mfmMod[kMfmOps][kMfmOps] = {};           // [src][dst] radians
+    float mfmMod[kMfmOps][kMfmOps] = {};           // [src][dst] amount 0-1
     float mfmOut[kMfmOps]     = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
     float mfmRatio[kMfmOps]   = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
     float mfmDetune[kMfmOps]  = {};                // cents
@@ -258,6 +262,17 @@ struct VoiceParams
     float mfmSustain[kMfmOps] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
     float mfmRelease[kMfmOps] = { 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f };
     float mfmVelSens[kMfmOps] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+    MatrixKind mfmKind[kMfmOps] = { MatrixKind::Tone, MatrixKind::Tone, MatrixKind::Tone,
+                                    MatrixKind::Tone, MatrixKind::Tone, MatrixKind::Tone };
+    float mfmShape[kMfmOps]      = {};              // 0 sine … 1 square
+    float mfmNoiseWidth[kMfmOps] = { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };
+    float mfmFoldGain[kMfmOps]   = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+    float mfmFoldBias[kMfmOps]   = {};
+    MatrixFilterMode mfmFilterMode[kMfmOps] = {};  // Low
+    float mfmFilterRes[kMfmOps]  = {};
+    bool  mfmLoop[kMfmOps]       = {};
+    float mfmPitchStart[kMfmOps] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f }; // 1 = off
+    float mfmPitchFall[kMfmOps]  = { 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f };
     bool  mfmPhaseReset = true;
     bool  mfmOversample = false;
 

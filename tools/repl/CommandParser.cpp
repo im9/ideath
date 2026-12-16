@@ -27,6 +27,16 @@ static float parseFloat(const std::string& s, float fallback)
     catch (...) { return fallback; }
 }
 
+/// "a/b" as a ratio (e.g. 1/16), else a plain float.
+static float parseRatio(const std::string& s, float fallback)
+{
+    const auto slash = s.find('/');
+    if (slash == std::string::npos) return parseFloat(s, fallback);
+    const float num = parseFloat(s.substr(0, slash), 0.0f);
+    const float den = parseFloat(s.substr(slash + 1), 0.0f);
+    return den > 0.0f ? num / den : fallback;
+}
+
 static int parseInt(const std::string& s, int fallback)
 {
     try { return std::stoi(s); }
@@ -50,14 +60,30 @@ ideath REPL commands:
                                 DXFMSynth source (DX7-style, 32 algorithms,
                                 6 operators). Left-to-right: OP1, OP2, ... OP6.
   dxfb <amount>                 Feedback amount for dxfm (algorithm's FB op only)
-  mfm [freq] [r1 ... r6]        MatrixFM source: 6 sine operators, routing is
-                                a modulation matrix (any wiring, loops too).
-                                Operators 1-6; op 1 is the only carrier until
-                                mfout says otherwise. Matrix / outputs /
-                                levels glide 10 ms, so rewire while it plays.
-  mfmod <src> <dst> <radians>   Peak phase deviation src puts on dst (FM index,
-                                0-12.57); src = dst is self-feedback.
+  mfm [freq] [r1 ... r6]        Matrix source (MatrixSynth6): 6 operators,
+                                routing is a modulation matrix (any wiring,
+                                loops too). Operators 1-6; op 1 is the only
+                                carrier until mfout says otherwise; all are
+                                sines (= MatrixFM) until mfkind / mfshape.
+                                Matrix / outputs / levels glide 10 ms.
+  mfmod <src> <dst> <amount>    Edge amount 0-1, mapped by dst's kind: tone
+                                phase (1 = 4pi rad), noise centre deviation,
+                                ring depth, fold / filter input gain.
+                                src = dst is self-feedback (tone/ring/fold).
   mfmod clear                   Zero the whole matrix
+  mfkind <op|all> <tone|noise|ring|fold|filter>
+                                Operator kind (a sounding note keeps its
+                                kinds; the change lands on the next note)
+  mfshape <op|all> <0-1>        Wave shape: 0 sine, .33 tri, .67 saw, 1 square
+  mfnoise <op> <width>          Noise band width / centre (0.01-4)
+  mffold <op> <gain> [bias]     Fold gain 1-16, bias -1..1
+  mffilt <op> <low|band|high> [res]
+                                Filter mode and resonance 0-1 (Q 0.5-20);
+                                cutoff = op ratio x base frequency
+  mfloop <op|all> <on|off>      Loop the op envelope (A->D) while held: an LFO
+  mfpenv <op|all> <ratio> [fall_s]
+                                Op pitch envelope: start ratio (1 = off,
+                                1/16-16), 60 dB fall time (default 0.05 s)
   mfout <o1> [o2 ... o6]        How much of each op is heard (0-1; 0 =
                                 modulator only)
   mfop <op> <ratio> [cents] [level]
@@ -357,7 +383,7 @@ bool parseCommand(const std::string& line, SharedState& shared)
             shared.staging.frequency = parseFloat(tokens[1], shared.staging.frequency);
         for (size_t i = 2; i < tokens.size() && i - 2 < kMfmOps; ++i)
             shared.staging.mfmRatio[i - 2] = std::clamp(parseFloat(tokens[i], 1.0f),
-                                                        MatrixFM6::kMinRatio, MatrixFM6::kMaxRatio);
+                                                        MatrixSynth6::kMinRatio, MatrixSynth6::kMaxRatio);
         shared.paramsReady.store(true, std::memory_order_release);
         return true;
     }
@@ -375,11 +401,13 @@ bool parseCommand(const std::string& line, SharedState& shared)
         const int dst = tokens.size() > 3 ? parseOp(tokens[2]) : -1;
         if (src < 0 || dst < 0)
         {
-            std::cout << "Usage: mfmod <src 1-6> <dst 1-6> <radians 0-12.57>  |  mfmod clear" << std::endl;
+            std::cout << "Usage: mfmod <src 1-6> <dst 1-6> <amount 0-1>  |  mfmod clear" << std::endl;
             return true;
         }
-        shared.staging.mfmMod[src][dst] =
-            std::clamp(parseFloat(tokens[3], 0.0f), 0.0f, MatrixFM6::kMaxModIndex);
+        const float amount = parseFloat(tokens[3], 0.0f);
+        if (amount > 1.0f)
+            std::cout << "mfmod: amount is 0-1 (1 = 4pi rad on a tone), clamped to 1" << std::endl;
+        shared.staging.mfmMod[src][dst] = std::clamp(amount, 0.0f, 1.0f);
         shared.paramsReady.store(true, std::memory_order_release);
         return true;
     }
@@ -406,11 +434,11 @@ bool parseCommand(const std::string& line, SharedState& shared)
             return true;
         }
         shared.staging.mfmRatio[op] = std::clamp(parseFloat(tokens[2], 1.0f),
-                                                 MatrixFM6::kMinRatio, MatrixFM6::kMaxRatio);
+                                                 MatrixSynth6::kMinRatio, MatrixSynth6::kMaxRatio);
         if (tokens.size() > 3)
             shared.staging.mfmDetune[op] = std::clamp(parseFloat(tokens[3], 0.0f),
-                                                      -MatrixFM6::kMaxDetuneCents,
-                                                      MatrixFM6::kMaxDetuneCents);
+                                                      -MatrixSynth6::kMaxDetuneCents,
+                                                      MatrixSynth6::kMaxDetuneCents);
         if (tokens.size() > 4)
             shared.staging.mfmLevel[op] = std::clamp(parseFloat(tokens[4], 1.0f), 0.0f, 1.0f);
         shared.paramsReady.store(true, std::memory_order_release);
@@ -437,11 +465,143 @@ bool parseCommand(const std::string& line, SharedState& shared)
                 p.mfmVelSens[o] = std::clamp(parseFloat(tokens[2], 1.0f), 0.0f, 1.0f);
                 continue;
             }
-            const float maxT = MatrixFM6::kMaxEnvelopeSeconds;
+            const float maxT = MatrixSynth6::kMaxEnvelopeSeconds;
             p.mfmAttack[o] = std::clamp(parseFloat(tokens[2], 0.001f), 0.0f, maxT);
             p.mfmDecay[o] = std::clamp(parseFloat(tokens[3], 0.2f), 0.0f, maxT);
             p.mfmSustain[o] = std::clamp(parseFloat(tokens[4], 1.0f), 0.0f, 1.0f);
             p.mfmRelease[o] = std::clamp(parseFloat(tokens[5], 0.2f), 0.0f, maxT);
+        }
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    // Operator selector for the commands below: "all" or 1-6 → [first, last].
+    auto opRange = [&](const std::string& s, int& first, int& last) {
+        if (s == "all")
+        {
+            first = 0;
+            last = kMfmOps - 1;
+            return true;
+        }
+        first = last = parseOp(s);
+        return first >= 0;
+    };
+
+    if (cmd == "mfkind")
+    {
+        int first = 0, last = -1;
+        MatrixKind kind = MatrixKind::Tone;
+        bool ok = tokens.size() > 2 && opRange(tokens[1], first, last);
+        if (ok)
+        {
+            const std::string& k = tokens[2];
+            if (k == "tone") kind = MatrixKind::Tone;
+            else if (k == "noise") kind = MatrixKind::Noise;
+            else if (k == "ring") kind = MatrixKind::Ring;
+            else if (k == "fold") kind = MatrixKind::Fold;
+            else if (k == "filter") kind = MatrixKind::Filter;
+            else ok = false;
+        }
+        if (!ok)
+        {
+            std::cout << "Usage: mfkind <op 1-6|all> <tone|noise|ring|fold|filter>" << std::endl;
+            return true;
+        }
+        for (int o = first; o <= last; ++o) shared.staging.mfmKind[o] = kind;
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "mfshape")
+    {
+        int first = 0, last = -1;
+        if (tokens.size() < 3 || !opRange(tokens[1], first, last))
+        {
+            std::cout << "Usage: mfshape <op 1-6|all> <0-1>  (0 sine, .33 tri, .67 saw, 1 square)" << std::endl;
+            return true;
+        }
+        for (int o = first; o <= last; ++o)
+            shared.staging.mfmShape[o] = std::clamp(parseFloat(tokens[2], 0.0f), 0.0f, 1.0f);
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "mfnoise")
+    {
+        const int op = tokens.size() > 2 ? parseOp(tokens[1]) : -1;
+        if (op < 0)
+        {
+            std::cout << "Usage: mfnoise <op 1-6> <width 0.01-4>  (band width / centre)" << std::endl;
+            return true;
+        }
+        shared.staging.mfmNoiseWidth[op] = std::clamp(parseFloat(tokens[2], 0.5f), MatrixSynth6::kMinNoiseWidth,
+                                                      MatrixSynth6::kMaxNoiseWidth);
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "mffold")
+    {
+        const int op = tokens.size() > 2 ? parseOp(tokens[1]) : -1;
+        if (op < 0)
+        {
+            std::cout << "Usage: mffold <op 1-6> <gain 1-16> [bias -1..1]" << std::endl;
+            return true;
+        }
+        shared.staging.mfmFoldGain[op] = std::clamp(parseFloat(tokens[2], 1.0f), MatrixSynth6::kMinFoldGain,
+                                                    MatrixSynth6::kMaxFoldGain);
+        if (tokens.size() > 3)
+            shared.staging.mfmFoldBias[op] = std::clamp(parseFloat(tokens[3], 0.0f), -1.0f, 1.0f);
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "mffilt")
+    {
+        const int op = tokens.size() > 2 ? parseOp(tokens[1]) : -1;
+        const std::string mode = tokens.size() > 2 ? tokens[2] : "";
+        if (op < 0 || (mode != "low" && mode != "band" && mode != "high"))
+        {
+            std::cout << "Usage: mffilt <op 1-6> <low|band|high> [resonance 0-1]" << std::endl;
+            return true;
+        }
+        shared.staging.mfmFilterMode[op] = mode == "low"    ? MatrixFilterMode::Low
+                                           : mode == "band" ? MatrixFilterMode::Band
+                                                            : MatrixFilterMode::High;
+        if (tokens.size() > 3)
+            shared.staging.mfmFilterRes[op] = std::clamp(parseFloat(tokens[3], 0.0f), 0.0f, 1.0f);
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "mfloop")
+    {
+        int first = 0, last = -1;
+        if (tokens.size() < 3 || !opRange(tokens[1], first, last) || (tokens[2] != "on" && tokens[2] != "off"))
+        {
+            std::cout << "Usage: mfloop <op 1-6|all> <on|off>" << std::endl;
+            return true;
+        }
+        for (int o = first; o <= last; ++o) shared.staging.mfmLoop[o] = tokens[2] == "on";
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "mfpenv")
+    {
+        int first = 0, last = -1;
+        if (tokens.size() < 3 || !opRange(tokens[1], first, last))
+        {
+            std::cout << "Usage: mfpenv <op 1-6|all> <start ratio 1/16-16, 1 = off> [fall seconds]" << std::endl;
+            return true;
+        }
+        for (int o = first; o <= last; ++o)
+        {
+            shared.staging.mfmPitchStart[o] = std::clamp(parseRatio(tokens[2], 1.0f), MatrixSynth6::kMinPitchStart,
+                                                         MatrixSynth6::kMaxPitchStart);
+            if (tokens.size() > 3)
+                shared.staging.mfmPitchFall[o] =
+                    std::clamp(parseFloat(tokens[3], 0.05f), 0.0f, MatrixSynth6::kMaxPitchFall);
         }
         shared.paramsReady.store(true, std::memory_order_release);
         return true;

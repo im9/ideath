@@ -159,12 +159,14 @@ void AudioEngine::applyPendingState(SharedState& shared)
             dxfm_.setFeedback(op, params_.dxfmFeedback);
         }
 
-        // MatrixFM: all block-rate.  Matrix entries, outputs and levels
-        // glide inside the primitive (and return early when unchanged), so
-        // pushing all of them on every parameter update is click-free.
-        for (int op = 0; op < MatrixFM6::kNumOperators; ++op)
+        // MatrixSynth: all block-rate.  Matrix entries, outputs, levels and
+        // the kind parameters glide inside the primitive (and return early
+        // when unchanged), so pushing all of them on every parameter update
+        // is click-free; a kind change on a sounding voice waits for the
+        // next note.
+        for (int op = 0; op < MatrixSynth6::kNumOperators; ++op)
         {
-            for (int dst = 0; dst < MatrixFM6::kNumOperators; ++dst)
+            for (int dst = 0; dst < MatrixSynth6::kNumOperators; ++dst)
                 mfm_.setModulation(op, dst, params_.mfmMod[op][dst]);
             mfm_.setOutput(op, params_.mfmOut[op]);
             mfm_.setRatio(op, params_.mfmRatio[op]);
@@ -175,6 +177,19 @@ void AudioEngine::applyPendingState(SharedState& shared)
             mfm_.setSustain(op, params_.mfmSustain[op]);
             mfm_.setRelease(op, params_.mfmRelease[op]);
             mfm_.setVelocitySensitivity(op, params_.mfmVelSens[op]);
+            // Every block: the latest call decides (re-sending the kind in
+            // effect cancels a change still waiting for the next note).
+            mfm_.setKind(op, params_.mfmKind[op]);
+            mfm_.setShape(op, params_.mfmShape[op]);
+            mfm_.setNoiseWidth(op, params_.mfmNoiseWidth[op]);
+            mfm_.setFoldGain(op, params_.mfmFoldGain[op]);
+            mfm_.setFoldBias(op, params_.mfmFoldBias[op]);
+            if (mfm_.getFilterMode(op) != params_.mfmFilterMode[op])
+                mfm_.setFilterMode(op, params_.mfmFilterMode[op]);
+            mfm_.setFilterResonance(op, params_.mfmFilterRes[op]);
+            mfm_.setLoop(op, params_.mfmLoop[op]);
+            mfm_.setPitchStart(op, params_.mfmPitchStart[op]);
+            mfm_.setPitchFall(op, params_.mfmPitchFall[op]);
         }
         mfm_.setPhaseReset(params_.mfmPhaseReset);
         mfm_.setOversampling(params_.mfmOversample);
