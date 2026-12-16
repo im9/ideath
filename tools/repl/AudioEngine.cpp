@@ -177,8 +177,9 @@ void AudioEngine::applyPendingState(SharedState& shared)
             mfm_.setSustain(op, params_.mfmSustain[op]);
             mfm_.setRelease(op, params_.mfmRelease[op]);
             mfm_.setVelocitySensitivity(op, params_.mfmVelSens[op]);
-            // On every parameter update: the latest call decides (re-sending the kind in
-            // effect cancels a change still waiting for the next note).
+            // On every parameter update: the latest call decides
+            // (re-sending the kind in effect cancels a change still
+            // waiting for the next note).
             mfm_.setKind(op, params_.mfmKind[op]);
             mfm_.setShape(op, params_.mfmShape[op]);
             mfm_.setNoiseWidth(op, params_.mfmNoiseWidth[op]);

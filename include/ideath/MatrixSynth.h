@@ -134,9 +134,10 @@ enum class MatrixFilterMode
 /// that could otherwise grow without bound).  So any patch stays within
 /// ±2.5·2·(N − 1) = ±5·(N − 1) (±15 for 4 operators, ±25 for 6), within
 /// ±2 without Filters and within ±1 with only Tone, Noise and Ring; at 2×
-/// the decimator's Σ|h| = 1.59 multiplies each bound.  The 2.5 is the normalised filter's Σ|h| at a fixed cutoff and Q; the TPT
-/// form stays stable while they move (pitch envelope, glides), where the
-/// bound is not strict.  The plugin layer's limiter covers the rest.
+/// the decimator's Σ|h| = 1.59 multiplies each bound.  The 2.5 is the
+/// normalised filter's Σ|h| at a fixed cutoff and Q; the TPT form stays
+/// stable while they move (pitch envelope, glides), where the bound is
+/// not strict.  The plugin layer's limiter covers the rest.
 ///
 /// ## Aliasing
 ///
