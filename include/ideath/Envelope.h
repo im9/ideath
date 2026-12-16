@@ -52,6 +52,20 @@ public:
     /// start, fast end).  Decay and sustain are unaffected.  Default 0.
     void setCurve(float curve);
 
+    /// Loop while the gate is held: instead of holding sustain, the decay
+    /// runs until it is 60 dB of the way to sustain (level ≤ sustain +
+    /// 0.001·(1 − sustain)) and the attack resumes from there, so the
+    /// envelope cycles between ≈ sustain and 1 — an LFO whose floor is the
+    /// sustain level and whose period is attack·(1 − that level) + decay.
+    /// When 1 − sustain < 0.1 the decay's 1e-4 floor comes first and the
+    /// turn is taken there (one sample later).  Sustain 1 holds 1.  At
+    /// noteOff the loop stops and the release starts from the current
+    /// level, as without the loop, so a looping envelope still goes idle
+    /// after its gate.  Takes effect at the next decay end (or at once in
+    /// sustain).  Default off; off is bit-identical with the plain ADSR.
+    void setLoop(bool on) { loop_ = on; }
+    bool getLoop() const { return loop_; }
+
     void noteOn();
     void noteOff();
 
@@ -61,7 +75,13 @@ public:
     Stage getStage() const { return stage_; }
     float getValue() const { return level_; }
 
+    /// Fraction of the attack-to-sustain distance left when a looped decay
+    /// turns back: 0.001 = −60 dB, the point the decay time is defined at.
+    static constexpr float kLoopDepth = 0.001f;
+
 private:
+    void loopToAttack();
+
     float sampleRate_ = 44100.0f;
     float level_ = 0.0f;
     float attackRate_ = 0.0f;
@@ -75,6 +95,8 @@ private:
     float curve_ = 0.0f;          // user-facing [-1, +1]
     float curveExponent_ = 1.0f;  // 2^curve_, used as pow() exponent
     float releaseStartLevel_ = 0.0f;
+    float attackStartLevel_ = 0.0f; // > 0 only for an attack resumed by the loop
+    bool loop_ = false;
 
     static float calcCoef(float timeSeconds, float sampleRate);
 };

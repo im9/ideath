@@ -92,6 +92,10 @@ than comparing cross-host.
 | MatrixFM6::process (full matrix)   |          68.5 µs   |      133.69 |
 | MatrixFM6::process (drum, 2x oversampling) |  130.3 µs   |      254.54 |
 | MatrixFM6::process (gliding every block) |    74.2 µs   |      144.83 |
+| MatrixSynth6::process (all-sine drum, setFrequency/sample) | 67.1 µs | 131.03 |
+| MatrixSynth6::process (mixed kinds) |         84.2 µs   |      164.48 |
+| MatrixSynth6::process (mixed kinds, 2x oversampling) | 165.5 µs |   323.14 |
+| MatrixSynth6::process (mixed, restage all + noteOn per block) | 83.1 µs | 162.22 |
 | Voice::process                     |           4.694 µs |        9.17 |
 | Voice::process (LP filter, Q=4)    |           6.315 µs |       12.33 |
 | Osc → SVFilter → ADSR → Sat → Rvb  |          21.277 µs |       41.56 |
@@ -240,6 +244,36 @@ than comparing cross-host.
   N² + 2N = 48 ramps (+15 % over drum); 2× is 2.02×.  An operator left
   unrouted still computes its sine while its envelope is live — the cost
   above — so a 4-operator patch is cheaper on `MatrixFM`.
+- `MatrixSynth6` measured 2026-12-16 on the same host: median of five
+  100-sample runs, alternating with the build before `MatrixVoiceCore`
+  was extracted from `MatrixFM` (MatrixFM's per-sample code moved into a
+  base class, its samples bit-identical).  In those runs every MatrixFM /
+  MatrixFM6 row moved −6 % to +4.6 % against that build, AdsrEnvelope
+  (which gained the loop branch) +0.9 %, with FMSynth 0 % and DXFMSynth
+  +0.6 / +2.6 % in the same runs: within the host's drift, so the
+  MatrixFM rows above stand.  One finding on the way: with the operator
+  loop behind the CRTP hook, clang kept it out of line for N = 4 and the
+  2× row lost ≈ 30 % (two calls per output sample, y[] through the stack);
+  the hook is forced inline (`IDEATH_MATRIX_INLINE`, which clang honours
+  only on the in-class declaration: on the definition alone the 4-operator
+  rows lost 14–34 % again).  The MatrixSynth6 rows above were re-measured
+  after review fixes (constant-variance Noise interpolation, Ring input
+  clamp), median of five runs, with main's MatrixFM binary in the same
+  session for reference: every MatrixFM / MatrixFM6 row within −6 … +2.4 %
+  of it.  All-sine drum is the MatrixFM6 drum patch with every operator a
+  shape-0 Tone (same samples): 67.1 µs against MatrixFM6's 67.2 µs in the
+  same runs — a sample where every operator is a sine with no pitch
+  envelope moving takes MatrixFM's straight-line loop; through the general
+  per-kind dispatch it measured 86 µs (+22 %, earlier runs).  Mixed kinds
+  (shape 0.5 Tone = sine + two table levels, Noise, Ring, Fold with ADAA
+  and DC blocker, resonant Filter, sine; every operator sounding) costs
+  164 ns/sample, +26 % over all-sine; 2× is 2.0×.  Restaging the whole
+  patch through `next()` and retriggering once per 512-sample block, with
+  two patch variants alternating so every staged value differs from the
+  live one (no setter returns early; one kind changes every note): staging
+  writes, the apply pass at the note start and the 1 ms fade, 83.1 µs
+  against the mixed row's 84.2 µs — within run-to-run noise: staging is
+  not a cost.
 - `Chorus` and `Phaser` measured 2026-09-30 on the same Apple M2 Max host
   (cross-checked via `DelayLine::process` = 4.30 ns/sample vs. the prior
   4.08 ns/sample baseline, well within run-to-run jitter). Chorus per-sample

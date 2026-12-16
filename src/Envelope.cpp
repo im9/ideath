@@ -75,6 +75,7 @@ void AdsrEnvelope::reset()
     level_ = 0.0f;
     stage_ = Stage::Idle;
     releaseStartLevel_ = 0.0f;
+    attackStartLevel_ = 0.0f;
 }
 
 void AdsrEnvelope::setAttack(float seconds)
@@ -131,6 +132,22 @@ void AdsrEnvelope::noteOn()
     {
         stage_ = Stage::Attack;
     }
+    attackStartLevel_ = 0.0f;
+}
+
+void AdsrEnvelope::loopToAttack()
+{
+    // Held loop: the attack resumes from where the decay got to, in this
+    // same sample (no held sample at the turn), so one cycle is the attack
+    // from that level plus the decay.
+    attackStartLevel_ = level_;
+    stage_ = Stage::Attack;
+    level_ += attackRate_;
+    if (level_ >= 1.0f)
+    {
+        level_ = 1.0f;
+        stage_ = Stage::Decay;
+    }
 }
 
 void AdsrEnvelope::noteOff()
@@ -155,6 +172,7 @@ float AdsrEnvelope::process()
             {
                 level_ = 0.0f;
                 stage_ = Stage::Attack;
+                attackStartLevel_ = 0.0f;
             }
             break;
 
@@ -171,7 +189,11 @@ float AdsrEnvelope::process()
         {
             // Exponential decay toward sustain level.
             float diff = level_ - sustainLevel_;
-            if (diff < 1e-4f)
+            if (loop_ && diff <= kLoopDepth * (1.0f - sustainLevel_))
+            {
+                loopToAttack();
+            }
+            else if (diff < 1e-4f)
             {
                 level_ = sustainLevel_;
                 stage_ = Stage::Sustain;
@@ -184,7 +206,13 @@ float AdsrEnvelope::process()
         }
 
         case Stage::Sustain:
-            level_ = sustainLevel_;
+            // Looping: a decay that ended on the 1e-4 floor before its
+            // −60 dB point (1 − sustain < 0.1), or a loop switched on while
+            // holding sustain, turns back to the attack here.
+            if (loop_)
+                loopToAttack();
+            else
+                level_ = sustainLevel_;
             break;
 
         case Stage::Release:
@@ -223,8 +251,15 @@ float AdsrEnvelope::process()
     if (stage_ == Stage::Attack)
     {
         // level_ rises 0 → 1 linearly, so pow(level_, exponent) gives the
-        // standard upward-bent attack family.
-        return std::pow(level_, curveExponent_);
+        // standard upward-bent attack family.  A looped attack starts from
+        // the level the decay reached, so the bend is normalised from there
+        // (continuous at the turn; the 0 start keeps the plain formula).
+        if (attackStartLevel_ == 0.0f)
+            return std::pow(level_, curveExponent_);
+        if (attackStartLevel_ >= 1.0f)
+            return level_;
+        const float span = 1.0f - attackStartLevel_;
+        return attackStartLevel_ + span * std::pow((level_ - attackStartLevel_) / span, curveExponent_);
     }
     if ((stage_ == Stage::Release || stage_ == Stage::Retrigger)
         && releaseStartLevel_ > 0.0f)

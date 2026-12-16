@@ -76,8 +76,15 @@ Each stage can be independently enabled/disabled. LFO and Portamento act as modu
 | `fmfb <op 0-3> <amount>` | Set FMSynth operator feedback |
 | `dxfm <algo 1-32> [r1:l1 ... r6:l6]` | DXFMSynth source (DX7-style, 6 op × 32 algo). Left-to-right slots map to OP1..OP6. |
 | `dxfb <amount>` | dxfm feedback amount (applies to the algorithm's feedback operator) |
-| `mfm [freq] [r1 ... r6]` | MatrixFM source: 6 sine operators whose routing is a modulation matrix — any wiring, loops included. Operators are numbered 1-6; op 1 is the only carrier until `mfout` changes it. Matrix entries, outputs and levels glide over 10 ms, so the patch can be rewired while it plays. Pitch follows `porta`, `lfo … pitch`, `fg … pitch` and `penv` every sample (e.g. a kick's pitch drop). |
-| `mfmod <src> <dst> <radians>` | Peak phase deviation operator `src` puts on `dst` (the FM index, 0-12.57 = 4π). `src = dst` is self-feedback (saw-like up to ≈ 3, mostly noise from ≈ 4). Modulation from a higher-numbered op arrives one sample late, which is what makes loops computable. `mfmod clear` zeroes the matrix. |
+| `mfm [freq] [r1 ... r6]` | Matrix source (MatrixSynth6): 6 operators whose routing is a modulation matrix — any wiring, loops included. Operators are numbered 1-6; op 1 is the only carrier until `mfout` changes it. Every operator is a sine until `mfkind` / `mfshape` change it; while all are, it plays exactly what MatrixFM6 plays. Matrix entries, outputs and levels glide over 10 ms, so the patch can be rewired while it plays. Pitch follows `porta`, `lfo … pitch`, `fg … pitch` and `penv` every sample (e.g. a kick's pitch drop). |
+| `mfmod <src> <dst> <amount>` | Edge amount 0-1, mapped by the kind of `dst`: tone — phase deviation, 1 = 4π rad (the FM index × 1/4π: index 5 ≈ 0.4); noise — linear deviation of the centre, 1 = ±100 %; ring — modulation depth (0 plain wave, 1 full ring modulation); fold / filter — input gain (1 = unity). `src = dst` is self-feedback, on tone / ring / fold only (saw-like up to ≈ 0.24, mostly noise from ≈ 0.32). Modulation from a higher-numbered op arrives one sample late, which is what makes loops computable. An amount above 1 (an index in radians from an older script) is clamped to 1 with a note. `mfmod clear` zeroes the matrix. |
+| `mfkind <op\|all> <tone\|noise\|ring\|fold\|filter>` | What an operator is. `tone` a wave whose inputs modulate its phase; `noise` a band of noise around ratio × base whose inputs move the centre; `ring` the wave times its inputs; `fold` the wave plus its inputs through a wavefolder; `filter` its inputs through a resonant filter at ratio × base (silent with nothing routed). A change while a note sounds lands on the next note. |
+| `mfshape <op\|all> <0-1>` | Wave of tone / ring / fold: 0 sine, 0.33 triangle, 0.67 saw, 1 square, crossfading in between; band-limited (glides 10 ms) |
+| `mfnoise <op> <width>` | Noise band width as a fraction of its centre, 0.01-4 (2 and up is close to white) |
+| `mffold <op> <gain> [bias]` | Fold gain 1-16 (more folds), bias -1..1 (adds even harmonics) |
+| `mffilt <op> <low\|band\|high> [res]` | Filter response and resonance 0-1 (Q 0.5-20). Cutoff is the operator's ratio × base frequency (`mfop`), so it tracks the note; `mfpenv` sweeps it |
+| `mfloop <op\|all> <on\|off>` | Loop the operator's envelope attack → decay while the note is held: an LFO between sustain and 1 with period ≈ attack·(1 − sustain) + decay; release as usual at note off |
+| `mfpenv <op\|all> <ratio> [fall_s]` | Per-operator pitch envelope: each note starts at ratio × the operator's frequency (1/16-16, decimal or a fraction such as `1/4`; 1 = off) and falls back, 60 dB in `fall_s` (default 0.05 s) |
 | `mfout <o1> [o2 ... o6]` | How much of each operator is heard, 0-1 (0 = modulator only). Several carriers are normalised by `max(1, Σ outputs)`. |
 | `mfop <op> <ratio> [cents] [level]` | Operator frequency ratio (0.5-32), fine detune (±100 cents), level 0-1 (scales it as carrier and as modulator) |
 | `mfenv <op\|all> <A> <D> <S> <R>` | Operator ADSR in seconds (each ≤ 30), sustain 0-1. Modulator envelopes shape the index over the note (decaying brightness on drums). |
@@ -95,17 +102,35 @@ Each stage can be independently enabled/disabled. LFO and Portamento act as modu
 FM operator format is `ratio:level` (e.g., `fm 0 1:1 2:0.5 3:0.3 4:0.2`).
 Algorithms 0-7 define how the 4 operators modulate each other (YM2612-style).
 
-MatrixFM kick, e.g.: `mfm 55 1 2`, `mfmod 2 1 5`, `mfenv 1 0 0.4 0 0.2`,
+Matrix FM kick, e.g.: `mfm 55 1 2`, `mfmod 2 1 0.4`, `mfenv 1 0 0.4 0 0.2`,
 `mfenv 2 0 0.05 0 0.05`, `penv 24 0.04`, `note C2` — operator 2 (ratio 2)
 modulates the carrier with a fast-decaying index while the pitch drops two
-octaves.  Metallic hat: `mfm 300 1 3.5 1.41`, `mfmod 2 1 8`, `mfmod 3 2 4`,
-`mfmod 3 3 2`, `mfenv all 0 0.08 0 0.05`, `mfos on`.  Two three-operator
-stacks side by side: `mfm 220 1 2 3 1 3.5 2`, `mfmod 2 1 2`, `mfmod 3 2 1.5`,
-`mfmod 5 4 2`, `mfmod 6 5 1.5`, `mfout 1 0 0 1`, `note A3` — operators 3 → 2
+octaves.  Metallic hat: `mfm 300 1 3.5 1.41`, `mfmod 2 1 0.64`, `mfmod 3 2 0.32`,
+`mfmod 3 3 0.16`, `mfenv all 0 0.08 0 0.05`, `mfos on`.  Two three-operator
+stacks side by side: `mfm 220 1 2 3 1 3.5 2`, `mfmod 2 1 0.16`, `mfmod 3 2 0.12`,
+`mfmod 5 4 0.16`, `mfmod 6 5 0.12`, `mfout 1 0 0 1`, `note A3` — operators 3 → 2
 → 1 and 6 → 5 → 4, carriers 1 and 4.  A patch that leaves operators 5 and 6
 unrouted sounds exactly as it did with four operators, but they still cost
 their sines while their envelopes run; `mfop 5 1 0 0` and `mfop 6 1 0 0`
 (level 0) skip them.
+
+One of each kind, by ear:
+- Shapes: `mfm 110`, `mfshape 1 0.67`, `note A2` (saw); sweep `mfshape 1 0` …
+  `mfshape 1 1` while it holds.
+- Noise: `mfm 220`, `mfkind 1 noise`, `mfnoise 1 0.1`, `mfop 1 8`, `note A3` —
+  a whistle-like band around 8 × the note; `mfnoise 1 2` opens it to a hiss.
+- Ring: `mfm 220 1 1.5`, `mfkind 1 ring`, `mfmod 2 1 1`, `note A3` — sum and
+  difference tones, no fundamental; `mfmod 2 1 0.3` brings the plain wave
+  back underneath.
+- Fold: `mfm 110 1 1`, `mfkind 1 fold`, `mffold 1 6 0.2`, `mfmod 2 1 0.5`,
+  `mfenv 2 0 0.3 0 0.2`, `note A2` — the input's decay sweeps the folds.
+- Filter: `mfm 110 4 8`, `mfkind 2 noise`, `mfnoise 2 4`, `mfkind 1 filter`,
+  `mffilt 1 band 0.9`, `mfmod 2 1 1`, `note A2` — noise through a resonant
+  band-pass at 4 × the note (pitched noise); `mfpenv 1 4 0.2` sweeps it down.
+- Loop: `mfm 220 1 3`, `mfmod 2 1 0.2`, `mfenv 2 0.05 0.2 0 0.2`, `mfloop 2 on`,
+  `note A3` — the modulator's envelope cycles, a timbre LFO.
+- Per-operator pitch drop: `mfm 55 1 7`, `mfmod 2 1 0.3`, `mfpenv 2 4 0.03`,
+  `mfenv all 0 0.3 0 0.2`, `note C2` — only the modulator falls.
 
 ### Effects
 
