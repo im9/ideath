@@ -114,7 +114,7 @@ Polyphony) are excluded because the REPL itself serves that role.
   | Reverb | ±1.5 | kWetScale=3, multi-comb sum |
   | HallReverb / ShimmerReverb | ±35 | steady sine parked on the strongest tank mode at size 1 (T60 30 s): peak/mean modal power 2·T60 / (6.908·ΣL) = 16.9 × broadband power gain 30 / 3.87 = 7.75 → amplitude 11.4, × 3.03 for the strongest of ≈ 10⁴ Rayleigh-distributed modes (paper worst case with modulation off; modulation smears the modes and program material sits far below). Shimmer's wet output is RMS-normalised to the Hall level |
   | FormantFilter | ±Q (up to ±10) | 3 parallel BPs, Q=1/k at max resonance |
-  | SVFilter | ±Q (up to ±5) | resonant peak at cutoff, Q=1/(2−2×resonance) |
+  | SVFilter | ±Q (up to ±50) | resonant peak at cutoff, Q=1/(2−2×resonance); resonance is clamped to 0.99 → Q = 50 |
   | Biquad | ±Q | resonant peak, Q passed directly |
   | UnisonOscillator | ±√N (up to ±4) | N voices in-phase, gain comp ÷√N |
   | ModalResonator | ±N × max(gain) (up to ±64) | N parallel BPs with per-partial Q derived from decay; BP output multiplied by Q to compensate 0 dB-peak normalisation → per-partial peak ≈ 1, then × per-partial gain (default 1, `[0, 4]`) → N partials sum to ≈ ±N × max(gain) in worst-case phase alignment (paper worst case only — typical strike output stays well below because per-partial impulse responses don't peak simultaneously and Position-style weightings redistribute rather than uniformly amplify) |
