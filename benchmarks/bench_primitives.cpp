@@ -813,6 +813,27 @@ void benchMatrixFM(const std::string& name)
             acc += rewire.process();
         return acc;
     };
+
+    // Pitch glides always moving: ratio glides on and a 50 ms frequency
+    // glide, both retargeted every block (≈ 11 ms), so every sample ticks
+    // N ratio glides (an exp2 each) and the frequency glide (one more).
+    FM pitch;
+    pitch.setRatioGlide(true);
+    pitch.setGlideTime(0.05f);
+    pitch.setFrequencyGlideTime(0.05f);
+    configureMatrixFM(pitch, false);
+    int step = 0;
+    BENCHMARK(name + "::process (pitch gliding every block)")
+    {
+        step = (step + 1) % 8;
+        pitch.setFrequency(60.0f + 20.0f * static_cast<float>(step));
+        for (int op = 0; op < FM::kNumOperators; ++op)
+            pitch.setRatio(op, 1.0f + 0.73f * static_cast<float>(op) + 0.1f * static_cast<float>(step));
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+            acc += pitch.process();
+        return acc;
+    };
 }
 
 } // namespace

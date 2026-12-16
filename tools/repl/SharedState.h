@@ -275,6 +275,9 @@ struct VoiceParams
     float mfmPitchFall[kMfmOps]  = { 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f };
     bool  mfmPhaseReset = true;
     bool  mfmOversample = false;
+    float mfmGlide      = MatrixSynth6::kSmoothingSeconds; // live-change glide time
+    bool  mfmRatioGlide = false;                             // ratio / detune glide in octaves
+    float mfmFreqGlide  = 0.0f;                              // base frequency glide (0 = at once)
 
     // GranularProcessor (input-consuming, like delay)
     bool  granularEnabled = false;

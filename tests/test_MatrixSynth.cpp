@@ -6,6 +6,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 using Catch::Matchers::WithinAbs;
@@ -1034,12 +1035,16 @@ TEST_CASE("MatrixSynth: a Filter mode change crossfades over the glide", "[matri
 {
     // The mode only weights the SVF's outputs (its state is shared), so a
     // voice switched Low → High mid-note is w·Low + (1 − w)·High of two
-    // voices held in each mode, w falling by 1/480 per sample from the
-    // sample after the call (glides tick before the operators), and exactly
-    // the High voice once the glide lands.  Rounding: a glided weight
-    // accumulates ≤ 480 steps of ½ ulp(1) = 2.9e-5; the voice also forms
-    // (w₀·low + w₂·high)·p rather than w₀·(low·p) + …, a few ulp more.
-    auto make = [](MatrixSynth6& s, Mode m) {
+    // voices held in each mode, w falling by 1/G per sample from the sample
+    // after the call (glides tick before the operators), and exactly the
+    // High voice once the glide lands; G = the glide time in samples (480
+    // by default, 1200 at 25 ms).  Rounding: a glided weight is the double
+    // line target − step·left rounded once to float (6e-8 of a value ≤ 1);
+    // the voice also forms (w₀·low + w₂·high)·p rather than w₀·(low·p) + …,
+    // ≤ 4 more roundings (2.4e-7), and its output product one more:
+    // ≤ 3.6e-7 of |low| + |high| → 1e-6 (2.8× margin), plus 1e-6 absolute
+    // for the product with the gain near a zero of both.
+    auto make = [](MatrixSynth6& s, Mode m, float glide) {
         neutral(s, 500.0f);
         s.setOutput(0, 0.0f);
         s.setOutput(1, 1.0f);
@@ -1050,23 +1055,27 @@ TEST_CASE("MatrixSynth: a Filter mode change crossfades over the glide", "[matri
         s.setFilterResonance(1, 0.5f);
         s.setFilterMode(1, m);
         s.setModulation(0, 1, 1.0f);
+        s.setGlideTime(glide);
         s.noteOn(1.0f);
         render(s, 2000);
     };
-    MatrixSynth6 a, low, high;
-    make(a, Mode::Low);
-    make(low, Mode::Low);
-    make(high, Mode::High);
-    a.setFilterMode(1, Mode::High);
-    const auto ya = render(a, 1000), yl = render(low, 1000), yh = render(high, 1000);
-    for (int i = 0; i < kGlide; ++i)
+    for (const auto& [glide, G] : { std::pair<float, int>{ MatrixSynth6::kSmoothingSeconds, kGlide }, { 0.025f, 1200 } })
     {
-        const double wh = static_cast<double>(i + 1) / kGlide;
-        const double mix = (1.0 - wh) * yl[static_cast<size_t>(i)] + wh * yh[static_cast<size_t>(i)];
-        const double tol = 3e-5 * (std::fabs(yl[static_cast<size_t>(i)]) + std::fabs(yh[static_cast<size_t>(i)])) + 1e-6;
-        REQUIRE(std::fabs(ya[static_cast<size_t>(i)] - mix) <= tol);
+        MatrixSynth6 a, low, high;
+        make(a, Mode::Low, glide);
+        make(low, Mode::Low, glide);
+        make(high, Mode::High, glide);
+        a.setFilterMode(1, Mode::High);
+        const auto ya = render(a, 2000), yl = render(low, 2000), yh = render(high, 2000);
+        for (int i = 0; i < G; ++i)
+        {
+            const double wh = static_cast<double>(i + 1) / G;
+            const double mix = (1.0 - wh) * yl[static_cast<size_t>(i)] + wh * yh[static_cast<size_t>(i)];
+            const double tol = 1e-6 * (std::fabs(yl[static_cast<size_t>(i)]) + std::fabs(yh[static_cast<size_t>(i)])) + 1e-6;
+            REQUIRE(std::fabs(ya[static_cast<size_t>(i)] - mix) <= tol);
+        }
+        for (int i = G; i < 2000; ++i) REQUIRE(ya[static_cast<size_t>(i)] == yh[static_cast<size_t>(i)]);
     }
-    for (int i = kGlide; i < 1000; ++i) REQUIRE(ya[static_cast<size_t>(i)] == yh[static_cast<size_t>(i)]);
 }
 
 TEST_CASE("MatrixSynth: the pitch envelope moves a Filter's cutoff", "[matrixsynth][filter][pitch]")
@@ -1303,6 +1312,70 @@ TEST_CASE("MatrixSynth: a staged note starts exactly like a fresh voice", "[matr
         render(voice, kChoke); // the old note's fade
         REQUIRE(render(voice, 24000) == render(fresh, 24000));
         REQUIRE(voice.next().empty()); // taken by the note start
+    }
+}
+
+TEST_CASE("MatrixSynth: staged pitch and values start the note without a glide", "[matrixsynth][staging][glide]")
+{
+    // Long glides everywhere, ratio and frequency included: a staged set
+    // still starts the next note on exactly its values (as a fresh voice
+    // given them).  The live frequency and ratio changes made during the
+    // old note are still gliding when the retrigger comes; the staged patch
+    // sets both, so its values replace them and nothing of either glide
+    // reaches the new note.  (A live glide with nothing staged over it is
+    // taken at its target: MatrixFM's retrigger test.)
+    for (uint32_t seed : { 1u, 2u, 3u })
+    {
+        MatrixSynth6 voice, fresh;
+        voice.prepare(kSR);
+        fresh.prepare(kSR);
+        mixedPatch(voice, 220.0f, seed);
+        voice.setGlideTime(2.0f);
+        voice.setRatioGlide(true);
+        voice.setFrequencyGlideTime(2.0f);
+        voice.noteOn(0.9f);
+        render(voice, 4000);
+        voice.setFrequency(250.0f); // live, gliding when the note restarts
+        voice.setRatio(1, 5.0f);
+        render(voice, 1000);
+        mixedPatch(voice.next(), 330.0f, seed + 100u);
+        mixedPatch(fresh, 330.0f, seed + 100u);
+        voice.noteOn(0.7f);
+        fresh.noteOn(0.7f);
+        render(voice, kChoke);
+        REQUIRE(render(voice, 24000) == render(fresh, 24000));
+    }
+}
+
+TEST_CASE("MatrixSynth: shape glides over the set glide time", "[matrixsynth][glide]")
+{
+    // Shape 0 → ⅓ (sine → triangle) over G = 1200 samples: the wave is
+    // sin + w·(tri − sin) with w = (j + 1)/G·(⅓·3) — the crossfade of the
+    // header ("shape morphs crossfade neighbours") at the glided shape.  So
+    // y_glide − y_sine = w·(y_tri − y_sine), against two voices held at
+    // each end; w at ⅓·G samples in is ⅓ (a 10 ms glide would have landed).
+    // Rounding: shape = the double line rounded once to float (3e-8 of ⅓),
+    // × 3 and the blend a + f·(b − a): ≤ 4 roundings of values ≤ 2
+    // (4.8e-7) → 1e-6 absolute.
+    const int G = 1200;
+    auto make = [](MatrixSynth6& s, float shape) {
+        neutral(s, 300.0f);
+        s.setShape(0, shape);
+        s.setGlideTime(0.025f);
+        s.noteOn(1.0f);
+        render(s, 1000);
+    };
+    MatrixSynth6 a, sine, tri;
+    make(a, 0.0f);
+    make(sine, 0.0f);
+    make(tri, 1.0f / 3.0f);
+    a.setShape(0, 1.0f / 3.0f);
+    const auto ya = render(a, G + 100), ys = render(sine, G + 100), yt = render(tri, G + 100);
+    for (int j = 0; j < G + 100; ++j)
+    {
+        const double w = j + 1 >= G ? 1.0 : static_cast<double>(j + 1) / G;
+        const double model = ys[static_cast<size_t>(j)] + w * (yt[static_cast<size_t>(j)] - ys[static_cast<size_t>(j)]);
+        REQUIRE_THAT(ya[static_cast<size_t>(j)], WithinAbs(model, 1e-6));
     }
 }
 

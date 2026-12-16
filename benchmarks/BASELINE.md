@@ -88,10 +88,12 @@ than comparing cross-host.
 | MatrixFM::process (full matrix)    |          35.5 µs   |       69.34 |
 | MatrixFM::process (drum, 2x oversampling) |   67.7 µs   |      132.23 |
 | MatrixFM::process (gliding every block) |     36.4 µs   |       71.09 |
+| MatrixFM::process (pitch gliding every block) | 49.6 µs |      96.83 |
 | MatrixFM6::process (drum, setFrequency/sample) | 64.5 µs |     126.04 |
 | MatrixFM6::process (full matrix)   |          68.5 µs   |      133.69 |
 | MatrixFM6::process (drum, 2x oversampling) |  130.3 µs   |      254.54 |
 | MatrixFM6::process (gliding every block) |    74.2 µs   |      144.83 |
+| MatrixFM6::process (pitch gliding every block) | 86.4 µs |     168.85 |
 | MatrixSynth6::process (all-sine drum, setFrequency/sample) | 67.1 µs | 131.03 |
 | MatrixSynth6::process (mixed kinds) |         84.2 µs   |      164.48 |
 | MatrixSynth6::process (mixed kinds, 2x oversampling) | 165.5 µs |   323.14 |
@@ -274,6 +276,22 @@ than comparing cross-host.
   writes, the apply pass at the note start and the 1 ms fade, 83.1 µs
   against the mixed row's 84.2 µs — within run-to-run noise: staging is
   not a cost.
+- Glide time and pitch glides (2026-12-17, same Apple M2 Max host, load
+  average 12–32): main and the branch built side by side, five
+  alternating 100-sample runs, medians in ns/sample.  The host ran
+  ≈ 8–10 % slower than when the rows above were recorded (main's
+  `MatrixFM (gliding every block)` 78.0 against the row's 71.09), so
+  compare within the runs: every existing MatrixFM / MatrixFM6 /
+  MatrixSynth6 row of the branch within −3.5 … +2.0 % of main's, so those
+  rows stand.  Values that do not move cost one more counter check per
+  sample; a moving glide now keeps its position in double and computes
+  it as target − step·left (a multiply and a float conversion) instead
+  of accumulating a float step — the `gliding every block` rows, which
+  tick N² + 2N such glides for 480 of every 512 samples, +0.5 % / +2.0 %.
+  The new rows: ratio glides on and a 50 ms frequency glide, both
+  retargeted every block, so every sample ticks N ratio glides (an exp2
+  each) and the frequency glide; +23 % / +8 % over the branch's `gliding
+  every block` in the same runs (78.42 / 156.72).
 - `Chorus` and `Phaser` measured 2026-09-30 on the same Apple M2 Max host
   (cross-checked via `DelayLine::process` = 4.30 ns/sample vs. the prior
   4.08 ns/sample baseline, well within run-to-run jitter). Chorus per-sample

@@ -8,14 +8,15 @@ namespace detail {
 
 /// The voice machinery shared by the N-operator matrix voices (`MatrixFM` /
 /// `MatrixFM6`, `MatrixSynth` / `MatrixSynth6`): the modulation matrix and
-/// outputs with their 10 ms glides, per-operator ratio / detune / level /
-/// ADSR / velocity sensitivity, note starts with the 1 ms retrigger fade and
-/// phase reset, idle detection, and 2× oversampling through the halfband
-/// decimator.  What an operator computes from its inputs is the derived
-/// class's (CRTP): it renders all N operators of one sample into y[] and
-/// keeps its own per-operator state.  The behaviour of everything here is
-/// documented on `BasicMatrixFM` (MatrixFM.h); the derived classes add to
-/// it.
+/// outputs with their glides (10 ms by default), opt-in pitch glides of
+/// the ratios / detunes and the base frequency, per-operator ratio /
+/// detune / level / ADSR / velocity sensitivity, note starts with the
+/// 1 ms retrigger fade and phase reset, idle detection, and 2×
+/// oversampling through the halfband decimator.  What an operator computes
+/// from its inputs is the derived class's (CRTP): it renders all N
+/// operators of one sample into y[] and keeps its own per-operator state.
+/// The behaviour of everything here is documented on `BasicMatrixFM`
+/// (MatrixFM.h); the derived classes add to it.
 ///
 /// Hooks the derived class provides (private; it befriends this class):
 ///   void renderOperators(float* y);  // y[0..N−1] for this sample, force-inlined
@@ -42,8 +43,14 @@ public:
     static constexpr float kMinRatio = 0.5f;
     static constexpr float kMaxRatio = 32.0f;
     static constexpr float kMaxDetuneCents = 100.0f;
-    /// Glide time for matrix entries, outputs and levels.
+    /// Default glide time of live changes (`setGlideTime`).
     static constexpr float kSmoothingSeconds = 0.010f;
+    /// Longest glide time (`setGlideTime`, `setFrequencyGlideTime`).  A
+    /// glide computes each value from its target and the samples it has
+    /// left, a count that float holds exactly below 2^24: 30 s at 192 kHz
+    /// (96 kHz × 2) is 5.76e6 samples.  Also keeps a huge time from
+    /// overflowing the int sample count.
+    static constexpr float kMaxGlideSeconds = 30.0f;
     /// Fade-out before a retrigger of a sounding voice.
     static constexpr float kChokeSeconds = 0.001f;
     /// Longest attack / decay / release.  AdsrEnvelope steps in float, so a
@@ -62,9 +69,43 @@ public:
 
     // --- Pitch ---
     /// Base frequency in Hz, clamped to [0, 0.45·sr].  Safe to call every
-    /// sample (one multiply per operator); operator phases stay continuous.
+    /// sample; operator phases stay continuous.  With the frequency glide
+    /// time at 0 (the default) it applies at once (one multiply per
+    /// operator); above 0 a sounding voice glides to it (see
+    /// `setFrequencyGlideTime`).
     void setFrequency(float hz);
+    /// The frequency set (a glide's target while it moves).
     float getFrequency() const { return baseFreq_; }
+
+    // --- Glides ---
+    /// How long a live change on a sounding voice takes to reach its new
+    /// value, in seconds, clamped to [0, kMaxGlideSeconds]; default
+    /// kSmoothingSeconds (10 ms).  Applies to every value that glides:
+    /// matrix entries, outputs, levels, the derived class's own (MatrixSynth:
+    /// shape, fold gain / bias, resonance, filter mode), and ratios and
+    /// detunes once `setRatioGlide(true)`.  At least one sample: 0 lands on
+    /// the next sample.  Taken by changes made after the call; a glide
+    /// already moving keeps its own end.
+    void setGlideTime(float seconds);
+    float getGlideTime() const { return glideSeconds_; }
+    /// Ratio and detune changes on a sounding voice glide over the glide
+    /// time, at a constant rate in octaves (ratio 1 → 4 passes 2 half-way).
+    /// Default off: they apply at once.  Turning it off leaves a glide
+    /// already moving to land; the next change of that operator applies at
+    /// once.
+    void setRatioGlide(bool on) { ratioGlide_ = on; }
+    bool getRatioGlide() const { return ratioGlide_; }
+    /// How long a base frequency change on a sounding voice takes, in
+    /// seconds, clamped to [0, kMaxGlideSeconds], at a constant rate in
+    /// octaves.  Default 0: `setFrequency` applies at once.  Separate from
+    /// the glide time because the frequency is usually driven differently:
+    /// often every sample by the caller (its own glide, vibrato, a pitch
+    /// envelope), where a glide would lag it, while the timbre glides.  A
+    /// change to or from 0 Hz has no octave path and applies at once.
+    /// Taken by changes made after the call (at 0, the next `setFrequency`
+    /// ends a glide still moving).
+    void setFrequencyGlideTime(float seconds);
+    float getFrequencyGlideTime() const { return freqGlideSeconds_; }
 
     // --- Notes ---
     void noteOn(float velocity = 1.0f);
@@ -90,17 +131,18 @@ public:
     // setModulation / getModulation belong to the derived class, which
     // owns the unit of an edge amount.
     /// How much of operator `op` is heard, clamped to [0, 1].  0 =
-    /// modulator only.  Glides (10 ms).
+    /// modulator only.  Glides (glide time).
     void setOutput(int op, float amount);
     float getOutput(int op) const;
 
     // --- Per-operator parameters (op 0..N − 1; out-of-range op is ignored) ---
-    /// Frequency ratio to the base frequency, clamped to [0.5, 32].
+    /// Frequency ratio to the base frequency, clamped to [0.5, 32].  At
+    /// once, or a glide in octaves with `setRatioGlide(true)`.
     void setRatio(int op, float ratio);
-    /// Fine detune in cents, clamped to ±100.
+    /// Fine detune in cents, clamped to ±100.  As setRatio.
     void setDetune(int op, float cents);
     /// Output level, clamped to [0, 1].  Scales the operator both as a
-    /// carrier and as a modulator.  Glides (10 ms).
+    /// carrier and as a modulator.  Glides (glide time).
     void setLevel(int op, float level);
     /// Stage times in seconds, clamped to [0, kMaxEnvelopeSeconds]; decay
     /// and release reach −60 dB in that time.  Sustain clamped to [0, 1].
@@ -138,21 +180,44 @@ protected:
     /// hooks, so it waits for the derived members.)
     MatrixVoiceCore();
 
-    // Linear glide to a target over a fixed number of samples.
+    // Linear glide to a target over a number of samples.  The position is
+    // kept in double and computed from the target and the samples left,
+    // not accumulated; `value` is its float, what the render reads.  In
+    // float a step below half an ulp of the value would round back to the
+    // same value: a long glide would stall, and so would one restarted
+    // every sample (a target set every sample moves the value by
+    // (target − value)/N per sample, below float resolution once the
+    // value is within N·ulp/2 of the target).  In double that band is
+    // ≈ 1e-9 of the value even at 30 s.
     struct Glide
     {
-        float value = 0.0f;
-        float target = 0.0f;
-        float step = 0.0f;
+        float value = 0.0f;  // position in effect (float), read per sample
+        float target = 0.0f; // as set (getters)
+        double pos = 0.0;    // position in effect
+        double step = 0.0;
         int remaining = 0;
 
-        void snap() { value = target; remaining = 0; }
+        /// Jump to `v` (no glide).
+        void set(float v) { target = v; snap(); }
+        void snap() { value = target; pos = target; remaining = 0; }
+        /// Glide from the current position to `to` over `samples` (≥ 1).
+        void start(float to, int samples)
+        {
+            target = to;
+            step = (static_cast<double>(to) - pos) / samples;
+            remaining = samples;
+        }
         void tick()
         {
             if (remaining > 0 && --remaining == 0)
-                value = target; // land exactly, no accumulated rounding
+            {
+                snap(); // land exactly
+            }
             else if (remaining > 0)
-                value += step;
+            {
+                pos = target - step * remaining;
+                value = static_cast<float>(pos);
+            }
         }
     };
 
@@ -166,7 +231,8 @@ protected:
         double phaseInc = 0.0;
         float ratio = 1.0f;
         float detuneCents = 0.0f;
-        double freqFactor = 1.0; // ratio · 2^(cents/1200)
+        double freqFactor = 1.0; // in effect: ratio · 2^(cents/1200) unless gliding
+        Glide pitch;             // log2 of freqFactor (pos) while a ratio glide moves
         float velSens = 1.0f;
         float velFactor = 1.0f;
         float y1 = 0.0f; // output at n − 1
@@ -182,11 +248,12 @@ protected:
     /// mod_[src][dst] glides to `value` (the derived class has clamped it).
     void setModulationTarget(int src, int dst, float value);
     float getModulationTarget(int src, int dst) const;
-    /// Start a glide to `target` (a no-op at the current target).
+    /// Start a glide to `target` over the glide time (a no-op at the
+    /// current target).
     void setGlide(Glide& g, float target);
 
     float sampleRate_ = 44100.0f;
-    float baseFreq_ = 440.0f;
+    float baseFreq_ = 440.0f; // set (the target while a glide moves)
     float velocity_ = 1.0f;
     float pendingVelocity_ = 1.0f;
     bool phaseReset_ = true;
@@ -196,6 +263,7 @@ protected:
     Glide out_[kNumOperators];
     Glide level_[kNumOperators];
     int glideSamples_ = 441;
+    float glideSeconds_ = kSmoothingSeconds;
 
     int factor_ = 1;        // 1 or 2, the mode in effect
     float rate_ = 44100.0f; // sampleRate_ × factor_
@@ -207,7 +275,11 @@ private:
     void landRouting();   // glides landed: only the targets count
     bool heard() const;   // a live carrier with level > 0 and output > 0 (or the fade runs)
     void endNote();       // nothing heard: every envelope to idle
-    void updatePhaseIncrements();
+    void updatePhaseIncrements(); // every operator's factor from ratio / detune, no glide
+    void retune(int op);          // ratio / detune changed: at once or a glide
+    void refreshIncrements();     // phaseInc from the base increment and factors in effect
+    void tickPitch();             // one sample of the pitch glides in progress
+    void snapPitch();             // pitch glides to their targets
     void updateVelocityFactors();
     void restart();
     void applyRate(); // (re)derive every per-sample quantity from sampleRate_ × factor_
@@ -215,6 +287,15 @@ private:
     float renderSample();
 
     int glideTicks_ = 0; // samples until every glide has landed (0 = none moving)
+
+    // Pitch glides.  baseInc_ is the base frequency in effect in cycles per
+    // sample; freqLog_.pos is log2 of it in Hz while freqLog_ moves.
+    double baseInc_ = 440.0 / 44100.0;
+    Glide freqLog_;
+    int freqGlideSamples_ = 0; // 0 = setFrequency applies at once
+    float freqGlideSeconds_ = 0.0f;
+    bool ratioGlide_ = false;
+    unsigned pitchBits_ = 0; // operators whose ratio glide moves
 
     // Bit i set where output / level i may be non-zero: the targets, plus
     // where a glide started, until it lands.  Values are ≥ 0, so a glide is

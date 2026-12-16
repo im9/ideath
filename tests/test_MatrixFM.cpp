@@ -752,10 +752,11 @@ TEST_CASE("MatrixFM: an index change glides linearly over 10 ms", "[matrixfm][gl
     // Back edge 1 → 0, index 0 → 2 set between samples k − 1 and k.  The
     // glide moves first, then the sample is computed: I[k + j] = 2·(j + 1)/N
     // for j < N (N = 480 at 48 kHz), 2 from k + N − 1 on.  Sample-exact
-    // model as in the evaluation-order test.  The glide adds its float step
-    // up to 480 times: each add rounds by ≤ 2^-24 (ulp/2 of I < 2), so I is
-    // off by ≤ 480·2^-24 = 2.9e-5, which reaches the argument × |y1| ≤ 1;
-    // with (1 + I)·kOpErr = 7.8e-6 that is 3.6e-5 → 1e-4 (2.7× margin).
+    // model as in the evaluation-order test.  The glide computes each value
+    // in double as target − step·left (the step's own rounding included,
+    // ≈ 1e-16) and rounds it once to float: ≤ 2^-24·2 = 1.2e-7 for an index
+    // ≤ 2, which reaches the argument × |y1| ≤ 1; with (1 + I)·kOpErr =
+    // 7.8e-6 that is 7.9e-6 → 2e-5 (2.5× margin).
     const int N = static_cast<int>(std::lround(MatrixFM::kSmoothingSeconds * kSR));
     REQUIRE(N == 480);
     const double wc = 2.0 * kPi * 1000.0 / kSR, wm = 2.0 * kPi * 250.0 / kSR;
@@ -771,7 +772,7 @@ TEST_CASE("MatrixFM: an index change glides linearly over 10 ms", "[matrixfm][gl
         double I = 0.0;
         if (n >= k) I = n - k + 1 >= N ? 2.0 : 2.0 * (n - k + 1) / N;
         const double ymPrev = n == 0 ? 0.0 : std::sin(wm * (n - 1));
-        REQUIRE_THAT(fm.process(), WithinAbs(std::sin(wc * n + I * ymPrev), 1e-4));
+        REQUIRE_THAT(fm.process(), WithinAbs(std::sin(wc * n + I * ymPrev), 2e-5));
     }
     REQUIRE(fm.getModulation(1, 0) == 2.0f);
 }
@@ -1944,4 +1945,533 @@ TEST_CASE("MatrixFM6: operators 0-5 are addressable, 6 is not; MatrixFM stops at
 TEST_CASE("MatrixFM6: random wirings never leave ±1", "[matrixfm][six][range]")
 {
     checkRandomWirings<MatrixFM6>();
+}
+
+// ---------------------------------------------------------------------------
+// Glide time and pitch glides
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// Level of carrier 0 in y relative to a voice held at level 1, sample by
+/// sample, where |ref| ≥ 0.5: both voices play the same neutral patch, so
+/// their sines and envelopes are the same floats and only the level
+/// differs.  y = sin·((env·level)·vel) against sin·((env·1)·vel): the two
+/// products round twice each, the output once more, so the ratio is the
+/// level to ≤ 6·2^-24 = 3.6e-7 relative.  The glided level itself is the
+/// double line target − step·left (step rounding included, ≈ 1e-16) rounded
+/// once to float: ≤ 2^-24 of a value ≤ 1 = 6e-8.  Together ≤ 4.2e-7:
+/// kLevelTol = 1e-5 is 24× that, and 30× below the
+/// smallest one-sample step any test here checks (0.75 / 2400 = 3.1e-4),
+/// so a glide landing a sample early or late fails.
+constexpr double kLevelTol = 1e-5;
+
+template <class Check>
+void forEachLevel(const std::vector<float>& y, const std::vector<float>& ref, Check check)
+{
+    for (size_t i = 0; i < y.size(); ++i)
+        if (std::fabs(ref[i]) >= 0.5f) check(static_cast<int>(i), static_cast<double>(y[i]) / ref[i]);
+}
+
+/// Frequency in Hz of the sinusoid in y over the centres [from, to): least
+/// squares on y[i − 1] + y[i + 1] = 2·cos ω·y[i], exact for a constant
+/// frequency at any constant amplitude.  For a moving frequency it is the
+/// window's mean ω (each centre measures the increments i − 1 → i and
+/// i → i + 1).  Error budget, used by every test below:
+///   - rounding: each sample is within kOpErr of the exact sinusoid, which
+///     moves the numerator and the denominator (2·Σy² = W over whole
+///     periods) by ≤ 4·kOpErr·Σ|y| = 4·kOpErr·(2/π)·W each, so cos ω by
+///     ≤ 8·(2/π)·kOpErr = 1.3e-5 and ω by ≤ 1.3e-5 / sin ω;
+///   - a chirp's bias: with φ advancing by ω + α per sample, the identity
+///     picks up cos ω·(α/2)·Σ sin φ cos φ / Σ sin² φ; |Σ sin 2φ| over any
+///     window is ≤ 1/|sin ω| (geometric sum), so it is bounded per test.
+double lsFreq(const std::vector<float>& y, int from, int to)
+{
+    double num = 0.0, den = 0.0;
+    for (int i = from; i < to; ++i)
+    {
+        const double a = y[static_cast<size_t>(i - 1)], b = y[static_cast<size_t>(i)], c = y[static_cast<size_t>(i + 1)];
+        num += (a + c) * b;
+        den += 2.0 * b * b;
+    }
+    return std::acos(num / den) * kSR / (2.0 * kPi);
+}
+
+/// Sign changes in y between samples (from, to]: zero crossings.
+int crossings(const std::vector<float>& y, int from, int to)
+{
+    int c = 0;
+    for (int i = from + 1; i <= to; ++i)
+        if ((y[static_cast<size_t>(i - 1)] < 0.0f) != (y[static_cast<size_t>(i)] < 0.0f)) ++c;
+    return c;
+}
+
+} // namespace
+
+TEST_CASE("MatrixFM: glide parameters default to the 10 ms glide and instant pitch", "[matrixfm][glide]")
+{
+    MatrixFM fm;
+    REQUIRE(fm.getGlideTime() == MatrixFM::kSmoothingSeconds);
+    REQUIRE(fm.getFrequencyGlideTime() == 0.0f);
+    REQUIRE_FALSE(fm.getRatioGlide());
+
+    // Clamped to [0, kMaxGlideSeconds].
+    fm.setGlideTime(-1.0f);
+    REQUIRE(fm.getGlideTime() == 0.0f);
+    fm.setGlideTime(1000.0f);
+    REQUIRE(fm.getGlideTime() == MatrixFM::kMaxGlideSeconds);
+    fm.setFrequencyGlideTime(-1.0f);
+    REQUIRE(fm.getFrequencyGlideTime() == 0.0f);
+    fm.setFrequencyGlideTime(1000.0f);
+    REQUIRE(fm.getFrequencyGlideTime() == MatrixFM::kMaxGlideSeconds);
+    fm.setRatioGlide(true);
+    REQUIRE(fm.getRatioGlide());
+}
+
+TEST_CASE("MatrixFM: a set glide time lands a level change after that many samples", "[matrixfm][glide]")
+{
+    // Level 0.25 → 1 set between samples: the glide ticks before each
+    // sample, so sample j (from 0) plays 0.25 + 0.75·(j + 1)/N for
+    // j + 1 < N and exactly 1 from j = N − 1 on, N = round(T·sr).
+    for (float seconds : { 0.05f, 0.5f, 0.0f })
+    {
+        const int N = std::max(1, static_cast<int>(std::lround(seconds * kSR)));
+        MatrixFM a, ref;
+        for (auto* v : { &a, &ref })
+        {
+            v->prepare(kSR);
+            neutral(*v, 1000.0f);
+            v->noteOn(1.0f);
+        }
+        a.setLevel(0, 0.25f); // sounding: glides over the default 10 ms
+        render(a, 1000);
+        render(ref, 1000);
+        a.setGlideTime(seconds);
+        a.setLevel(0, 1.0f);
+        const int n = N + 1000;
+        const auto ya = render(a, n), yr = render(ref, n);
+        forEachLevel(ya, yr, [&](int j, double level) {
+            const double expected = j + 1 >= N ? 1.0 : 0.25 + 0.75 * (j + 1) / N;
+            REQUIRE_THAT(level, WithinAbs(expected, kLevelTol));
+        });
+    }
+}
+
+TEST_CASE("MatrixFM: a long glide does not stall on float resolution", "[matrixfm][glide]")
+{
+    // Level 1 → 0.999 over 20 s: 1.04e-9 per sample, below half an ulp of
+    // 1 (6e-8), so a float glide that added its step each sample would stay
+    // at 1 and jump at the end.  The value read is the double line rounded
+    // to float, so it moves in float steps (one every ≈ 57 samples) within
+    // half a step of the line.  Half-way it is 0.9995: 5e-4 from 1, 50×
+    // kLevelTol.
+    const int N = static_cast<int>(std::lround(20.0f * kSR));
+    MatrixFM a, ref;
+    for (auto* v : { &a, &ref })
+    {
+        v->prepare(kSR);
+        neutral(*v, 1000.0f);
+        v->setRelease(0, 30.0f);
+        v->noteOn(1.0f);
+        render(*v, 100);
+    }
+    a.setGlideTime(20.0f);
+    a.setLevel(0, 0.999f);
+    const int half = N / 2;
+    render(a, half - 100);
+    render(ref, half - 100);
+    const auto ya = render(a, 200), yr = render(ref, 200);
+    forEachLevel(ya, yr, [&](int j, double level) {
+        const int k = half - 100 + j; // samples since the call, from 0
+        REQUIRE_THAT(level, WithinAbs(1.0 - 0.001 * (k + 1) / N, kLevelTol));
+    });
+}
+
+TEST_CASE("MatrixFM: a new target mid-glide glides on from the current value", "[matrixfm][glide]")
+{
+    // 0.25 → 1 over N = 2400; after 1200 samples (level 0.625) the target
+    // becomes 0.4: from there 0.625 + (0.4 − 0.625)·(k + 1)/N.  Starting
+    // over from 0.25, or jumping to either target, is ≥ 0.2 away.
+    const int N = 2400;
+    MatrixFM a, ref;
+    for (auto* v : { &a, &ref })
+    {
+        v->prepare(kSR);
+        neutral(*v, 1000.0f);
+        v->noteOn(1.0f);
+    }
+    a.setLevel(0, 0.25f);
+    render(a, 1000);
+    render(ref, 1000);
+    a.setGlideTime(0.05f);
+    a.setLevel(0, 1.0f);
+    render(a, N / 2);
+    render(ref, N / 2);
+    a.setLevel(0, 0.4f);
+    const auto y2 = render(a, N + 500), r2 = render(ref, N + 500);
+    forEachLevel(y2, r2, [&](int k, double level) {
+        const double expected = k + 1 >= N ? 0.4 : 0.625 + (0.4 - 0.625) * (k + 1) / N;
+        REQUIRE_THAT(level, WithinAbs(expected, kLevelTol));
+    });
+}
+
+TEST_CASE("MatrixFM: a moving glide keeps its end when the glide time changes", "[matrixfm][glide]")
+{
+    // Carrier level 0.25 → 1 over 2400 samples; 100 samples in, the glide
+    // time drops to 10 ms and an unrouted operator's level changes (silent,
+    // but it starts a 480-sample glide).  The carrier's glide still follows
+    // its own 2400-sample schedule to the end.
+    const int N = 2400;
+    MatrixFM a, ref;
+    for (auto* v : { &a, &ref })
+    {
+        v->prepare(kSR);
+        neutral(*v, 1000.0f);
+        v->noteOn(1.0f);
+    }
+    a.setLevel(0, 0.25f);
+    render(a, 1000);
+    render(ref, 1000);
+    a.setGlideTime(0.05f);
+    a.setLevel(0, 1.0f);
+    render(a, 100);
+    render(ref, 100);
+    a.setGlideTime(0.01f);
+    a.setLevel(2, 0.5f);
+    const auto ya = render(a, N), yr = render(ref, N);
+    forEachLevel(ya, yr, [&](int i, double level) {
+        const int j = i + 100;
+        const double expected = j + 1 >= N ? 1.0 : 0.25 + 0.75 * (j + 1) / N;
+        REQUIRE_THAT(level, WithinAbs(expected, kLevelTol));
+    });
+}
+
+TEST_CASE("MatrixFM: a set glide time stretches the index glide", "[matrixfm][glide]")
+{
+    // As "an index change glides linearly over 10 ms", over 30 ms: I[k + j]
+    // = 2·(j + 1)/N, N = 1440.  Error: (1 + I)·kOpErr = 7.8e-6 for the
+    // carrier, plus the glided index (double line rounded once to float:
+    // 1.2e-7 for a value ≤ 2) times |y1| ≤ 1: 7.9e-6 → 2e-5 (2.5× margin).
+    const int N = static_cast<int>(std::lround(0.03f * kSR));
+    REQUIRE(N == 1440);
+    const double wc = 2.0 * kPi * 1000.0 / kSR, wm = 2.0 * kPi * 250.0 / kSR;
+    MatrixFM fm;
+    fm.prepare(kSR);
+    neutral(fm, 250.0f);
+    fm.setRatio(0, 4.0f);
+    fm.setGlideTime(0.03f);
+    fm.noteOn(1.0f);
+    const int k = 500;
+    for (int n = 0; n < 3000; ++n)
+    {
+        if (n == k) fm.setModulation(1, 0, 2.0f);
+        double I = 0.0;
+        if (n >= k) I = n - k + 1 >= N ? 2.0 : 2.0 * (n - k + 1) / N;
+        const double ymPrev = n == 0 ? 0.0 : std::sin(wm * (n - 1));
+        REQUIRE_THAT(fm.process(), WithinAbs(std::sin(wc * n + I * ymPrev), 2e-5));
+    }
+}
+
+TEST_CASE("MatrixFM: a ratio glide moves at a constant rate in octaves", "[matrixfm][glide][pitch]")
+{
+    // Base 2 kHz, ratio 1 → 4 over T = 0.5 s (N = 24000) with ratio glides
+    // on: the factor is 4^((j + 1)/N) at sample j (the glide ticks first,
+    // then the sample uses the increment), so the centres from N/2 − 12 to
+    // N/2 + 11 measure increments whose mean exponent is exactly ½ → 2,
+    // 4 kHz.  (A glide linear in the ratio would give 2.5.)
+    // Tolerance, relative (lsFreq budget): rounding ≤ 1.3e-5 / sin ω /
+    // ω — 1.95e-4 at 2 kHz, 5e-5 at 4 kHz, 1.4e-5 at 8 kHz; the chirp bias
+    // over 24 samples = whole periods at 2, 4 and 8 kHz is ≈ 0 (≤ 1e-7); a
+    // one-sample misalignment would add 4^(1/N) − 1 = 5.8e-5.  ≤ 2.5e-4 →
+    // 5e-4 (2× margin), 500× below the 25 % of a linear glide.
+    const int N = 24000;
+    constexpr double kTol = 5e-4;
+    MatrixFM fm;
+    fm.prepare(kSR);
+    neutral(fm, 2000.0f);
+    fm.setGlideTime(0.5f);
+    fm.setRatioGlide(true);
+    fm.noteOn(1.0f);
+    const auto before = render(fm, 1000);
+    REQUIRE_THAT(lsFreq(before, 500, 524) / 2000.0, WithinAbs(1.0, kTol));
+
+    SECTION("ratio")
+    {
+        fm.setRatio(0, 4.0f);
+        const auto y = render(fm, N + 1000);
+        REQUIRE_THAT(lsFreq(y, N / 2 - 12, N / 2 + 12) / 4000.0, WithinAbs(1.0, kTol));
+        REQUIRE_THAT(lsFreq(y, N + 100, N + 124) / 8000.0, WithinAbs(1.0, kTol));
+    }
+    SECTION("detune")
+    {
+        // +100 cents: 50 cents half-way, 2058.8 Hz (instant would be +5.9 %
+        // there).  The windows do not hold whole periods: the chirp bias is
+        // (α/2)·|Σ sin φ cos φ|/Σ sin² φ ≤ (α/2)·(½/sin ω)/12 with α =
+        // ω·(ln 2/12)/N = 6.5e-7, i.e. 5e-8 on cos ω, 7e-7 relative on ω.
+        fm.setDetune(0, 100.0f);
+        const auto y = render(fm, N + 1000);
+        REQUIRE_THAT(lsFreq(y, N / 2 - 12, N / 2 + 12) / (2000.0 * std::pow(2.0, 50.0 / 1200.0)), WithinAbs(1.0, kTol));
+        REQUIRE_THAT(lsFreq(y, N + 100, N + 124) / (2000.0 * std::pow(2.0, 100.0 / 1200.0)), WithinAbs(1.0, kTol));
+    }
+}
+
+TEST_CASE("MatrixFM: ratio changes apply at once unless ratio glides are on", "[matrixfm][glide][pitch]")
+{
+    // Default: the new ratio is in effect from the next sample, exactly as
+    // a voice that started with it (same factor, same increment) — the
+    // phase carries on, so compare frequencies: 8 kHz at once.
+    MatrixFM fm;
+    fm.prepare(kSR);
+    neutral(fm, 2000.0f);
+    fm.setGlideTime(0.5f); // not used by ratios with ratio glides off
+    fm.noteOn(1.0f);
+    render(fm, 1000);
+    fm.setRatio(0, 4.0f);
+    const auto y = render(fm, 100);
+    REQUIRE_THAT(lsFreq(y, 2, 26) / 8000.0, WithinAbs(1.0, 5e-4)); // tolerance as the ratio-glide test
+}
+
+TEST_CASE("MatrixFM: a frequency glide crosses zero as often as its integral says", "[matrixfm][glide][pitch]")
+{
+    // Base 1 kHz → 8 kHz over T = 0.5 s (N = 24000), log-rate: f(t) =
+    // f0·8^(t/T).  A sine crosses zero twice per cycle, so the glide holds
+    // 2·∫f dt = 2·f0·T·7/ln 8 = 3366.2 crossings (linear in Hz would be
+    // 4500, instant 8000).  Bound: the count is an integer within 1 of
+    // twice the phase advance; the discrete increments (f at the end of
+    // each sample, glide first) exceed the integral by ≈ (f1 − f0)/(2·sr)
+    // cycles = 0.073, 0.146 crossings; the float target log2(8000) (½ ulp
+    // of 13 = 4.8e-7 octave → 3.3e-7 relative on the increments; the glide
+    // itself runs in double) adds ≤ 2·1683·3.3e-7 = 1.1e-3 → 1.15, checked
+    // as ≤ 1.2.  Then 0.25 s at 8 kHz: 4000 ± 1.
+    const int N = 24000;
+    const double expected = 2.0 * 1000.0 * 0.5 * 7.0 / std::log(8.0);
+    for (bool twoX : { false, true })
+    {
+        MatrixFM fm;
+        fm.prepare(kSR);
+        fm.setOversampling(twoX);
+        neutral(fm, 1000.0f);
+        fm.setFrequencyGlideTime(0.5f);
+        fm.noteOn(1.0f);
+        render(fm, 1000);
+        fm.setFrequency(8000.0f);
+        REQUIRE(fm.getFrequency() == 8000.0f);
+        const auto y = render(fm, N + 12000 + 100);
+        // At 2× the output is the decimator's linear-phase delay of the
+        // operators: 11 samples later, the same crossings.
+        const int d = fm.getLatencySamples();
+        INFO("2x = " << twoX);
+        REQUIRE(std::fabs(crossings(y, d, d + N) - expected) <= 1.2);
+        REQUIRE(std::abs(crossings(y, d + N, d + N + 12000) - 4000) <= 1);
+    }
+}
+
+TEST_CASE("MatrixFM: a new frequency target mid-glide glides on from where it is", "[matrixfm][glide][pitch]")
+{
+    // 1 kHz → 8 kHz over N = 24000; half-way (f_r = 1000·8^½ = 2828.4 Hz)
+    // the target becomes 1.5 kHz.  The 24 centres before and after the call
+    // average increments within 12 samples of it: the frequency there is
+    // within 12·3/N = 1.5e-3 octave (1.04e-3 relative) of f_r on the rising
+    // side, less on the falling (0.915 octave over N).  lsFreq rounding at
+    // 2828 Hz (sin ω = 0.36): 1.3e-5 / 0.36 / 0.37 = 9.8e-5; chirp bias
+    // (α = ω·ln 8/N = 3.2e-5, |Σ sin 2φ| ≤ 1/sin ω = 2.8 over Σ sin² ≈ 12):
+    // 1.3e-5.  ≤ 1.15e-3 → 2.5e-3 (2.2× margin).  Starting over from 1 kHz
+    // or jumping to 1.5 kHz is ≥ 47 % off.  After N more samples: 1.5 kHz
+    // (rounding 1.3e-5 / sin ω / ω = 3.4e-4 → 5e-4).
+    const int N = 24000;
+    MatrixFM fm;
+    fm.prepare(kSR);
+    neutral(fm, 1000.0f);
+    fm.setFrequencyGlideTime(0.5f);
+    fm.noteOn(1.0f);
+    render(fm, 1000);
+    fm.setFrequency(8000.0f);
+    auto y = render(fm, N / 2); // the last increment is f0·8^½
+    fm.setFrequency(1500.0f);
+    const auto after = render(fm, N + 200);
+    y.insert(y.end(), after.begin(), after.end());
+    const double fr = 1000.0 * std::sqrt(8.0);
+    REQUIRE_THAT(lsFreq(y, N / 2 - 24, N / 2) / fr, WithinAbs(1.0, 2.5e-3));
+    REQUIRE_THAT(lsFreq(y, N / 2, N / 2 + 24) / fr, WithinAbs(1.0, 2.5e-3));
+    REQUIRE_THAT(lsFreq(y, N / 2 + N + 50, N / 2 + N + 74) / 1500.0, WithinAbs(1.0, 5e-4));
+}
+
+TEST_CASE("MatrixFM: a glide to or from 0 Hz applies at once", "[matrixfm][glide][pitch]")
+{
+    // No octave path from or to 0 Hz: the new frequency is in effect on
+    // the next sample (lsFreq tolerance as the ratio-glide test).
+    SECTION("from 0 Hz")
+    {
+        MatrixFM fm;
+        fm.prepare(kSR);
+        neutral(fm, 0.0f);
+        fm.setFrequencyGlideTime(1.0f);
+        fm.noteOn(1.0f);
+        render(fm, 100);
+        fm.setFrequency(4000.0f);
+        const auto y = render(fm, 100);
+        REQUIRE_THAT(lsFreq(y, 2, 26) / 4000.0, WithinAbs(1.0, 5e-4));
+    }
+    SECTION("to 0 Hz, mid-glide")
+    {
+        // 4 → 8 kHz over 1 s, then 0 Hz 1000 samples in: from the next
+        // sample on the phase stands still, so every sample is the same.
+        MatrixFM fm;
+        fm.prepare(kSR);
+        neutral(fm, 4000.0f);
+        fm.setFrequencyGlideTime(1.0f);
+        fm.noteOn(1.0f);
+        render(fm, 100);
+        fm.setFrequency(8000.0f);
+        render(fm, 1000);
+        fm.setFrequency(0.0f);
+        const auto y = render(fm, 200);
+        for (size_t i = 1; i < y.size(); ++i) REQUIRE(y[i] == y[0]);
+    }
+}
+
+TEST_CASE("MatrixFM: a pitch target set every sample follows as a one-pole lag", "[matrixfm][glide][pitch]")
+{
+    // Each call restarts an N-sample glide from where the pitch is, and the
+    // sample after it moves 1/N of the way: in octaves x[k] = x[k − 1] +
+    // (T[k] − x[k − 1])/N (header: "a target set every sample").  Target
+    // sweeping up 0.1 octave/s from 4 kHz (ratio 1 for the ratio case),
+    // N = 48000 (1 s): the lag grows to ≈ 0.1·(1 − e^(−t)) octave.  The
+    // target changes by 1.44e-6 relative per sample, ≥ 6 float steps, so
+    // every call is a new target (checked).  Measured at 1, 2 and 3 s with
+    // lsFreq over 24 centres against the model's mean increment there.
+    // Tolerance 5e-4 relative as the ratio-glide test: rounding at 4–5 kHz
+    // (sin ω ≥ 0.5) ≤ 1.3e-5/0.5/0.52 = 5e-5; the chirp moves ω by
+    // α ≈ 7.5e-7 per sample, a bias ≤ (α/2)·(½/sin ω)/12 ≈ 3e-8; the float
+    // targets differ from the model's double ones by ≤ ½ ulp of 13 octaves
+    // (3.3e-7 relative).  A float position would move in whole float steps
+    // (≈ 2 per sample here against 2.2 needed): ≈ 10 % more lag, 0.6 %
+    // off, 12× the tolerance; no lag at all is 6–7 % off.
+    const int N = 48000;
+    const int total = 3 * N + 100;
+    for (bool ratio : { false, true })
+    {
+        INFO("ratio = " << ratio);
+        MatrixFM fm;
+        fm.prepare(kSR);
+        neutral(fm, 4000.0f);
+        if (ratio)
+        {
+            fm.setRatioGlide(true);
+            fm.setGlideTime(1.0f);
+        }
+        else
+        {
+            fm.setFrequencyGlideTime(1.0f);
+        }
+        fm.noteOn(1.0f);
+        render(fm, 100);
+        std::vector<float> y(static_cast<size_t>(total));
+        std::vector<double> inc(static_cast<size_t>(total));
+        double x = std::log2(ratio ? 1.0 : 4000.0);
+        float last = -1.0f;
+        for (int k = 0; k < total; ++k)
+        {
+            const double t = static_cast<double>(k) / kSR;
+            const float v = static_cast<float>((ratio ? 1.0 : 4000.0) * std::exp2(0.1 * t));
+            if (k > 0) REQUIRE(v != last);
+            last = v;
+            if (ratio)
+                fm.setRatio(0, v);
+            else
+                fm.setFrequency(v);
+            if (k > 0) x += (std::log2(static_cast<double>(v)) - x) / N;
+            const double hz = ratio ? 4000.0 * std::exp2(x) : std::exp2(x);
+            inc[static_cast<size_t>(k)] = hz / kSR;
+            y[static_cast<size_t>(k)] = fm.process();
+        }
+        for (int c : { N, 2 * N, 3 * N })
+        {
+            // Centre i measures the increments i − 1 and i.
+            double mean = 0.0;
+            for (int i = c - 12; i < c + 12; ++i)
+                mean += 0.5 * (inc[static_cast<size_t>(i - 1)] + inc[static_cast<size_t>(i)]);
+            const double expected = mean / 24.0 * kSR;
+            REQUIRE_THAT(lsFreq(y, c - 12, c + 12) / expected, WithinAbs(1.0, 5e-4));
+        }
+    }
+}
+
+TEST_CASE("MatrixFM: turning ratio glides off lets a moving glide land", "[matrixfm][glide][pitch]")
+{
+    // Ratio 1 → 4 over N = 24000 at 2 kHz; ratio glides go off N/4 in.
+    // The glide carries on (2 at N/2, 4 after N), and the next ratio
+    // change applies at once (ratio 1: 2 kHz from the next sample).
+    // lsFreq tolerance as the ratio-glide test.
+    const int N = 24000;
+    MatrixFM fm;
+    fm.prepare(kSR);
+    neutral(fm, 2000.0f);
+    fm.setGlideTime(0.5f);
+    fm.setRatioGlide(true);
+    fm.noteOn(1.0f);
+    render(fm, 1000);
+    fm.setRatio(0, 4.0f);
+    auto y = render(fm, N / 4);
+    fm.setRatioGlide(false);
+    const auto rest = render(fm, N - N / 4 + 200);
+    y.insert(y.end(), rest.begin(), rest.end());
+    REQUIRE_THAT(lsFreq(y, N / 2 - 12, N / 2 + 12) / 4000.0, WithinAbs(1.0, 5e-4));
+    REQUIRE_THAT(lsFreq(y, N + 100, N + 124) / 8000.0, WithinAbs(1.0, 5e-4));
+    fm.setRatio(0, 1.0f);
+    const auto z = render(fm, 100);
+    REQUIRE_THAT(lsFreq(z, 2, 26) / 2000.0, WithinAbs(1.0, 5e-4));
+}
+
+TEST_CASE("MatrixFM: pitch glides set while idle apply at once at the next note", "[matrixfm][glide][pitch]")
+{
+    // An idle voice renders nothing, so its glides do not move; the note
+    // start takes every value at its target: the same samples as a voice
+    // given the same values with no glides at all.
+    MatrixFM a, b;
+    for (auto* v : { &a, &b })
+    {
+        v->prepare(kSR);
+        neutral(*v, 500.0f);
+        v->setModulation(1, 0, 1.0f);
+    }
+    a.setGlideTime(1.0f);
+    a.setRatioGlide(true);
+    a.setFrequencyGlideTime(1.0f);
+    for (auto* v : { &a, &b })
+    {
+        v->setFrequency(700.0f);
+        v->setRatio(1, 3.0f);
+        v->setDetune(0, 30.0f);
+        v->setLevel(1, 0.5f);
+        v->noteOn(1.0f);
+    }
+    REQUIRE(render(a, 4800) == render(b, 4800));
+}
+
+TEST_CASE("MatrixFM: a retrigger starts the new note on the pitch targets", "[matrixfm][glide][pitch]")
+{
+    // noteOn on a sounding voice: after the 1 ms fade the note restarts
+    // with every glide at its target (header: Notes) — pitch glides too.
+    // From then on the samples equal a fresh voice's with those values.
+    MatrixFM a, fresh;
+    for (auto* v : { &a, &fresh })
+    {
+        v->prepare(kSR);
+        neutral(*v, 500.0f);
+        v->setModulation(1, 0, 1.0f);
+    }
+    a.setRatioGlide(true);
+    a.setGlideTime(1.0f);
+    a.setFrequencyGlideTime(1.0f);
+    a.noteOn(1.0f);
+    render(a, 1000);
+    a.setFrequency(900.0f);
+    a.setRatio(1, 2.5f);
+    a.noteOn(1.0f);
+    render(a, static_cast<int>(std::lround(MatrixFM::kChokeSeconds * kSR)));
+    fresh.setFrequency(900.0f);
+    fresh.setRatio(1, 2.5f);
+    fresh.noteOn(1.0f);
+    REQUIRE(render(a, 4800) == render(fresh, 4800));
 }
