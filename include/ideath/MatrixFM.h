@@ -181,9 +181,20 @@ namespace ideath {
 /// 23 output samples of the new hit; from silence it has already rung
 /// out).  A noteOff that arrives during the fade keeps its gate: the new
 /// note is released that many samples after it starts (counted from the
-/// latest noteOn).  With phase reset off the operators keep running
-/// through the restart.  A silent (idle) voice computes nothing, so its
-/// phases hold until the next note.
+/// latest noteOn).  A second noteOn during the fade does not lengthen it:
+/// the restart still comes 1 ms after the first, with the latest
+/// velocity.  `isRestarting()` is true while that fade runs (from the
+/// noteOn until the process call on which the restart happens returns;
+/// never for a noteOn on a silent voice, ring-out included).  An
+/// oversampling switch requested during the fade waits for silence, so it
+/// does not change the fade.  Live changes made during the fade are taken
+/// by the restart: the new note starts on them, with no glide.  A change
+/// meant to glide from the note's start — start at A, glide to B — sets A
+/// before or during the fade and B once `isRestarting()` is false, rather
+/// than counting the fade's length from `kChokeSeconds` (rounded to whole
+/// samples at the internal rate, 2·sr at 2×).  With phase reset off the
+/// operators keep running through the restart.  A silent (idle) voice
+/// computes nothing, so its phases hold until the next note.
 ///
 /// ## Operator count
 ///

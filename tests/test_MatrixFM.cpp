@@ -1129,6 +1129,147 @@ TEST_CASE("MatrixFM: at 2× the retrigger fade is 1 ms and the new hit matches a
     }
 }
 
+TEST_CASE("MatrixFM: isRestarting is true only while a retrigger fade runs", "[matrixfm][notes]")
+{
+    // The fade is C = round(kChokeSeconds · rate) internal samples and the
+    // restart runs on its last one.  1×: C = 48 at 48 kHz, so true after
+    // process calls 1 … 47 and false after the 48th.  2×: 1 ms at 2·sr is
+    // 96 internal samples, two per process call, so the restart lands on
+    // the second half of the same 48th call.  (Here a 2× fade one internal
+    // sample short would also end on call 48; its exact length is pinned by
+    // the bit-exact 2× fade test above.)  A second noteOn during the fade
+    // does not lengthen it (header: Notes), so it ends on the same call.
+    // An oversampling switch requested during the fade waits for silence
+    // (header: setOversampling), so the 1× fade still ends on call 48 and
+    // 1× stays in effect.  A noteOn on a silent voice starts at once: never
+    // true.
+    bool twice = false;
+    bool oversampled = false;
+    bool switchMid = false;
+    SECTION("1×") {}
+    SECTION("2×") { oversampled = true; }
+    SECTION("a second noteOn during the fade") { twice = true; }
+    SECTION("an oversampling switch during the fade") { switchMid = true; }
+    const int C = static_cast<int>(std::lround(MatrixFM::kChokeSeconds * kSR));
+    REQUIRE(C == 48);
+    MatrixFM fm;
+    fm.prepare(kSR);
+    neutral(fm, 440.0f);
+    fm.setOversampling(oversampled);
+    REQUIRE_FALSE(fm.isRestarting());
+
+    fm.noteOn(1.0f); // silent → starts at once
+    REQUIRE_FALSE(fm.isRestarting());
+    REQUIRE(fm.getLatencySamples() == (oversampled ? MatrixFM::kOversampledLatency : 0));
+    render(fm, 1000);
+    REQUIRE_FALSE(fm.isRestarting());
+
+    fm.noteOn(1.0f); // sounding → fade
+    REQUIRE(fm.isRestarting());
+    if (switchMid) fm.setOversampling(true);
+    for (int i = 1; i <= C; ++i)
+    {
+        fm.process();
+        if (twice && i == 10) fm.noteOn(0.5f);
+        if (i < C)
+            REQUIRE(fm.isRestarting());
+        else
+            REQUIRE_FALSE(fm.isRestarting());
+    }
+    REQUIRE(fm.isActive());
+    REQUIRE(fm.getLatencySamples() == (oversampled ? MatrixFM::kOversampledLatency : 0));
+
+    // reset() abandons a fade.
+    fm.noteOn(1.0f);
+    REQUIRE(fm.isRestarting());
+    fm.reset();
+    REQUIRE_FALSE(fm.isRestarting());
+}
+
+TEST_CASE("MatrixFM: a noteOn during the 2× ring-out is not a restart", "[matrixfm][notes][oversampling]")
+{
+    // At 2× the call on which the note ends sets 23 ring-out samples
+    // ((47 − 1)/2, header: isActive), so isActive() turns false 23 calls
+    // after the note ended.  A twin measures that call k; 10 calls before
+    // it the voice is inside the ring-out (note ended, isActive() true).
+    // A noteOn there starts at once (header: Notes), so isRestarting() is
+    // false — a noteOn on a sounding voice would make it true.
+    MatrixFM a, twin;
+    for (MatrixFM* fm : { &a, &twin })
+    {
+        fm->prepare(kSR);
+        neutral(*fm, 440.0f);
+        fm->setOversampling(true);
+        fm->noteOn(1.0f);
+        render(*fm, 1000);
+        fm->noteOff();
+    }
+    int k = 0;
+    while (twin.isActive())
+    {
+        twin.process();
+        ++k;
+    }
+    // The note ends on call k − 23, which must come after noteOff (call 1 or
+    // later) for call k − 10 to be inside the ring-out: k > 23.  The 50 ms
+    // release alone takes 2400 calls.
+    REQUIRE(k > 23);
+    render(a, k - 10);
+    REQUIRE(a.isActive());
+    a.noteOn(1.0f);
+    REQUIRE_FALSE(a.isRestarting());
+    a.process();
+    REQUIRE_FALSE(a.isRestarting());
+}
+
+TEST_CASE("MatrixFM: a change set once isRestarting is false glides from the note start", "[matrixfm][notes][glide]")
+{
+    // A retrigger whose new note should start at level 0.25 and glide to 1
+    // over the glide time: 0.25 is set during the fade (taken by the
+    // restart as the start value), 1 once isRestarting() is false.  From
+    // the restart on the voice is then the same as a fresh voice that is
+    // given 0.25 while idle (at once), noteOn, then 1 (a live change on a
+    // sounding voice: glides) — bit-exact, as in the phase-reset test
+    // (same inputs, every state restarted).  Set during the fade instead,
+    // 1 is taken by the restart: the same as a fresh voice started at 1.
+    // At 2× the decimator holds the faded tail for the first 23 outputs
+    // (see the 2× fade test), so the comparison starts at n = 23.  The
+    // 0.25 → 1 glide spans 0.05 s = 2400 samples (4800 at 2×), so the two
+    // references differ over the 3000 samples compared.
+    bool oversampled = false;
+    bool duringFade = false;
+    SECTION("1×") {}
+    SECTION("2×") { oversampled = true; }
+    SECTION("set during the fade: taken at the restart") { duringFade = true; }
+    MatrixFM a, glided, atOnce;
+    for (MatrixFM* fm : { &a, &glided, &atOnce })
+    {
+        fm->prepare(kSR);
+        neutral(*fm, 1000.0f);
+        fm->setGlideTime(0.05f);
+        fm->setOversampling(oversampled);
+    }
+    a.noteOn(1.0f);
+    render(a, 1000);
+    a.noteOn(1.0f);
+    a.setLevel(0, 0.25f);
+    if (duringFade) a.setLevel(0, 1.0f);
+    while (a.isRestarting()) a.process();
+    if (!duringFade) a.setLevel(0, 1.0f);
+
+    glided.setLevel(0, 0.25f);
+    glided.noteOn(1.0f);
+    glided.setLevel(0, 1.0f);
+    atOnce.noteOn(1.0f);
+
+    const int n = 3000;
+    const auto ya = render(a, n), yg = render(glided, n), y1 = render(atOnce, n);
+    const auto& expected = duringFade ? y1 : yg;
+    const int from = oversampled ? 23 : 0;
+    REQUIRE(yg != y1);
+    for (int i = from; i < n; ++i) REQUIRE(ya[static_cast<size_t>(i)] == expected[static_cast<size_t>(i)]);
+}
+
 // ---------------------------------------------------------------------------
 // Output range, clamping
 // ---------------------------------------------------------------------------

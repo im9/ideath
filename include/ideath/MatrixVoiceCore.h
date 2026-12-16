@@ -123,6 +123,14 @@ public:
     /// sounds until the next note.  At 2× the voice stays active 23 more
     /// output samples while the decimator rings out its 47-tap window.
     bool isActive() const;
+    /// True while the retrigger fade that a noteOn on a sounding voice
+    /// started still runs, i.e. the new note has not started yet; false
+    /// otherwise (a noteOn on a voice whose note has ended starts at once —
+    /// also during the 2× ring-out, while isActive() is still true).  Live
+    /// changes made while it is true are taken by the restart as the new
+    /// note's start values, with no glide; a change that should glide from
+    /// the note's start is set once it is false (see Notes in MatrixFM.h).
+    bool isRestarting() const { return chokePos_ >= 0; }
     /// Reset all operator phases (and the feedback history) to 0 on every
     /// note start.  Default true.
     void setPhaseReset(bool on) { phaseReset_ = on; }
