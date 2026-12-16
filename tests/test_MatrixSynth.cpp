@@ -1397,6 +1397,31 @@ TEST_CASE("MatrixSynth: the retrigger fade keeps the old note's values", "[matri
     REQUIRE(render(a, kChoke) == render(b, kChoke));
 }
 
+TEST_CASE("MatrixSynth: isRestarting covers the retrigger fade", "[matrixsynth][notes]")
+{
+    // The getter is the shared voice core's (MatrixFM's test covers 1×, 2×
+    // and repeated noteOns): false from silence, true from a noteOn on a
+    // sounding voice until the process call that ends the kChoke-sample
+    // fade, on both operator counts.
+    auto check = [](auto& v) {
+        v.prepare(kSR);
+        v.noteOn(1.0f);
+        REQUIRE_FALSE(v.isRestarting());
+        render(v, 1000);
+        v.noteOn(1.0f);
+        for (int i = 1; i <= kChoke; ++i)
+        {
+            REQUIRE(v.isRestarting());
+            v.process();
+        }
+        REQUIRE_FALSE(v.isRestarting());
+    };
+    MatrixSynth s4;
+    MatrixSynth6 s6;
+    check(s4);
+    check(s6);
+}
+
 TEST_CASE("MatrixSynth: a staged note from silence applies at noteOn", "[matrixsynth][staging]")
 {
     MatrixSynth6 voice, fresh;
