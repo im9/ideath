@@ -857,26 +857,34 @@ TEST_CASE("MatrixSynth: Noise inputs deviate the centre frequency linearly", "[m
     const double expected = (j1 * j1) / (j0 * j0);
     const double eps = (1.0 - noisePulseShare(20.0)) + 1.0 / (kPi * kPi * 190.0);
     const double tol = eps * expected + eps * (j0 * j0 + j2 * j2) / (j0 * j0);
-    REQUIRE_THAT(band(1400.0) / band(1000.0), WithinAbs(expected, tol));
-    // The lower band also holds the n = −4 line: 1000 − 4·400 = −600 Hz,
-    // which a real signal shows at +600 Hz, carrying the same r.  It adds
-    // coherently, so |A₆₀₀| lies between |J₁| − |J₄| and |J₁| + |J₄| (J₄(1)
-    // = 0.0025: up to ±1.1 % of the band power).
-    const double j4 = besselJ(4, 1.0);
-    const double lower = band(600.0) / band(1000.0);
-    REQUIRE(lower >= (j1 - j4) * (j1 - j4) / (j0 * j0) - tol);
-    REQUIRE(lower <= (j1 + j4) * (j1 + j4) / (j0 * j0) + tol);
+    // Lines at negative frequencies show mirrored, carrying r's spectrum
+    // reflected (same magnitude per bin): n = −4 (1000 − 4·400 = −600 Hz)
+    // lands in the lower band, n = −5 (−1000 Hz) in the centre band and
+    // n = −6 (−1400 Hz) in the upper one.  Each adds to the band's own line
+    // with a phase that varies per bin, so a band's amplitude lies between
+    // the difference and the sum of the two magnitudes (J₄(1) = 2.5e-3,
+    // J₅(1) = 2.5e-4, J₆(1) = 2.1e-5).
+    const double j4 = besselJ(4, 1.0), j5 = besselJ(5, 1.0), j6 = besselJ(6, 1.0);
+    // Ratio to the centre band, whose J₀ line meets the J₅ one; jm is the
+    // mirrored line in the band measured.
+    auto between = [&](double ratio, double jm) {
+        REQUIRE(ratio >= (j1 - jm) * (j1 - jm) / ((j0 + j5) * (j0 + j5)) - tol);
+        REQUIRE(ratio <= (j1 + jm) * (j1 + jm) / ((j0 - j5) * (j0 - j5)) + tol);
+    };
+    between(band(1400.0) / band(1000.0), j6);
+    between(band(600.0) / band(1000.0), j4);
 }
 
 TEST_CASE("MatrixSynth: the pitch envelope moves the Noise centre", "[matrixsynth][noise][pitch]")
 {
     // Centre f_c·2^(oct), oct = cⁿ (start ratio 2, fall 30 s, c =
-    // e^(−6.9078/(30·sr))): over [0.02, 0.12) s it moves 2000 → 1962 Hz; width 0.01
-    // → main lobe ±20 Hz, so the band lies in [1942, 2020] Hz, ≥ 158 Hz
-    // inside 1800–2200 Hz.  That range misses the pulse's out-of-lobe share
-    // (0.3 %) and the 0.1 s window's leakage, ≤ 1/(π²·T·158) = 0.6 % per
-    // side: ≥ 98.4 % expected; 97 %.  Without the envelope the band would
-    // sit at 1 kHz (≈ 0 here).  Parseval with 2/n-scaled bins at 10 Hz.
+    // e^(−6.9078/(30·sr))): over [0.02, 0.12) s it moves 1994 → 1963 Hz;
+    // width 0.01 → main lobe ±20 Hz, so the band lies in [1942, 2014] Hz,
+    // 142 Hz inside 1800 Hz and 186 Hz inside 2200 Hz.  That range misses
+    // the pulse's out-of-lobe share (0.3 %) and the 0.1 s window's leakage,
+    // ≤ 1/(π²·T·δ) = 0.71 % below and 0.54 % above: ≥ 98.4 % expected;
+    // 97 %.  Without the envelope the band would sit at 1 kHz (≈ 0 here).
+    // Parseval with 2/n-scaled bins at 10 Hz.
     MatrixSynth6 s;
     neutral(s, 1000.0f);
     s.setKind(0, Kind::Noise);

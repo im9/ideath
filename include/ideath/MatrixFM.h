@@ -4,7 +4,10 @@
 
 // Force-inlines the per-sample hook into MatrixVoiceCore's render loop
 // (see MatrixVoiceCore.inl); the attribute has to be on this declaration
-// for clang to honour it.  Undefined at the end of this header.
+// for clang to honour it.  A caller's own definition is saved here and
+// restored at the end of this header.
+#pragma push_macro("IDEATH_MATRIX_INLINE")
+#undef IDEATH_MATRIX_INLINE
 #if defined(_MSC_VER)
 #define IDEATH_MATRIX_INLINE __forceinline
 #elif defined(__GNUC__) || defined(__clang__)
@@ -200,4 +203,4 @@ using MatrixFM6 = BasicMatrixFM<6>;
 
 } // namespace ideath
 
-#undef IDEATH_MATRIX_INLINE
+#pragma pop_macro("IDEATH_MATRIX_INLINE")

@@ -4,7 +4,10 @@
 
 // Force-inlines the per-sample hook into MatrixVoiceCore's render loop
 // (see MatrixVoiceCore.inl); the attribute has to be on this declaration
-// for clang to honour it.  Undefined at the end of this header.
+// for clang to honour it.  A caller's own definition is saved here and
+// restored at the end of this header.
+#pragma push_macro("IDEATH_MATRIX_INLINE")
+#undef IDEATH_MATRIX_INLINE
 #if defined(_MSC_VER)
 #define IDEATH_MATRIX_INLINE __forceinline
 #elif defined(__GNUC__) || defined(__clang__)
@@ -130,8 +133,8 @@ enum class MatrixFilterMode
 /// feed a Filter (chains, loops: linear paths with gain up to 2.5 per pass
 /// that could otherwise grow without bound).  So any patch stays within
 /// ±2.5·2·(N − 1) = ±5·(N − 1) (±15 for 4 operators, ±25 for 6), within
-/// ±2 without Filters and within ±1 with only Tone, Noise and Ring.  The
-/// 2.5 is the normalised filter's Σ|h| at a fixed cutoff and Q; the TPT
+/// ±2 without Filters and within ±1 with only Tone, Noise and Ring; at 2×
+/// the decimator's Σ|h| = 1.59 multiplies each bound.  The 2.5 is the normalised filter's Σ|h| at a fixed cutoff and Q; the TPT
 /// form stays stable while they move (pitch envelope, glides), where the
 /// bound is not strict.  The plugin layer's limiter covers the rest.
 ///
@@ -197,7 +200,7 @@ enum class MatrixFilterMode
 /// retrigger fade when the voice still sounds — with no glide, so the new
 /// note's attack starts with exactly those values (and gives the same
 /// samples a fresh voice set up with them would, phase reset on; at 2× the
-/// decimator still holds the fade's last samples, so the first 24 output
+/// decimator still holds the fade's last samples, so the first 23 output
 /// samples also carry the old note's faded tail).  The
 /// old note's fading tail keeps rendering with the live values: the voice
 /// holds two copies, the live set (the tail's) and the staged one, so
@@ -425,4 +428,4 @@ using MatrixSynth6 = BasicMatrixSynth<6>;
 
 } // namespace ideath
 
-#undef IDEATH_MATRIX_INLINE
+#pragma pop_macro("IDEATH_MATRIX_INLINE")
