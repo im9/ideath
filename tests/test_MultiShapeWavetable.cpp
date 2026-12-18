@@ -1,7 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/MultiShapeWavetable.h>
+#include "WavetableAnalysis.h"
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 using Catch::Matchers::WithinAbs;
@@ -680,5 +683,374 @@ TEST_CASE("MultiShapeWavetable: 10-second stability across all shapes", "[multiw
         }
         REQUIRE(wt.getPhase() >= 0.0f);
         REQUIRE(wt.getPhase() < 1.0f);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// readAt — stateless read at a caller-owned phase
+// ---------------------------------------------------------------------------
+
+namespace {
+namespace wa = wavetable_analysis;
+constexpr int kTable = MultiShapeWavetable::kTableSize;
+constexpr int kFft = 65536;
+
+// Float rounding floor of a read: the table entries, the interpolation
+// fraction and the output are each rounded to 24 bits, ≤ (2⁻²⁴)²/12 ≈ 3e-16
+// of the signal energy apiece (≈ −155 dB).  1e-13 (−130 dB) is far above
+// their sum and far below every alias level asserted against it.
+constexpr double kRoundingFloor = 1e-13;
+} // namespace
+
+TEST_CASE("MultiShapeWavetable: readAt reproduces process() bit for bit", "[multiwt][readat]")
+{
+    // process() advances the phase, then reads at it; readAt at that phase
+    // with the same increment must return the identical float — both modes.
+    const float shapes[] = {0.0f, 2.0f, 2.5f, 4.0f, 5.3f, 7.75f, 9.0f};
+    // A spread of frequencies; the band edges 32·2^k Hz and their float
+    // neighbours are covered by the model test at the end of the file.
+    const float freqs[] = {0.0f, 7.0f, 20.0f, 100.0f, 440.0f, 1500.0f, 3000.0f, 6000.0f, 12000.0f};
+    for (bool xf : {false, true})
+        for (float shape : shapes)
+            for (float f : freqs)
+            {
+                MultiShapeWavetable wt;
+                wt.prepare(kSampleRate);
+                wt.setMipmapCrossfade(xf);
+                wt.setShapePosition(shape);
+                wt.setFrequency(f);
+                const float inc = wt.getFrequency() / kSampleRate;
+                for (int i = 0; i < 3000; ++i)
+                {
+                    const float v = wt.process();
+                    const float r = wt.readAt(static_cast<double>(wt.getPhase()), inc, shape);
+                    INFO("xf " << xf << " shape " << shape << " f " << f << " i " << i);
+                    REQUIRE(v == r);
+                }
+            }
+}
+
+TEST_CASE("MultiShapeWavetable: readAt value at arbitrary phase", "[multiwt][readat]")
+{
+    MultiShapeWavetable wt;
+    wt.prepare(kSampleRate);
+
+    // Sine tables hold sin(2π i/N) peak-normalised to exactly 1 (sample N/4
+    // is sin(π/2)).  Linear interpolation of sin(2πφ) on an N-point grid
+    // errs by at most (2π/N)²/8 = π²/(2N²) = 1.18e-6 at N = 2048; table
+    // generation in float (sin of a float angle, summed and normalised) adds
+    // ≤ a few float ulps of 1 (≈ 1.2e-7 each).  Bound 2e-6 covers both.
+    const double tol = 2e-6;
+    for (int i = 0; i < 5000; ++i)
+    {
+        const double phase = -37.0 + 0.0151 * i; // negative through > 1
+        const double expected = std::sin(2.0 * M_PI * phase);
+        REQUIRE_THAT(wt.readAt(phase, 440.0f / kSampleRate, 0.0f), WithinAbs(expected, tol));
+    }
+
+    // Wrapping is exact: φ + k reads the same point as φ.  Dyadic φ so
+    // φ ± k is exact in double.
+    const double dyadic[] = {0.0, 0.3125, 0.5, 0.71875, 0.998046875};
+    for (double phi : dyadic)
+        for (double k : {1.0, -1.0, 7.0, -12.0, 1.0e6, -1.0e9})
+            for (float shape : {2.0f, 6.5f})
+                REQUIRE(wt.readAt(phi + k, 0.01f, shape) == wt.readAt(phi, 0.01f, shape));
+}
+
+TEST_CASE("MultiShapeWavetable: readAt mipmap depends on |increment| only", "[multiwt][readat]")
+{
+    // A reversed read at −inc is band-limited exactly as a forward read at
+    // +inc: identical value at every phase, increment and shape.
+    for (bool xf : {false, true})
+    {
+        MultiShapeWavetable wt;
+        wt.prepare(kSampleRate);
+        wt.setMipmapCrossfade(xf);
+        for (int i = 0; i < 400; ++i)
+        {
+            const float inc = 0.5f * std::pow(1.025f, -static_cast<float>(i)); // 22 kHz down to < 1 Hz
+            for (double phase : {0.0, 0.123, 0.5, 0.877})
+                for (float shape : {0.0f, 2.0f, 4.5f, 9.0f})
+                    REQUIRE(wt.readAt(phase, -inc, shape) == wt.readAt(phase, inc, shape));
+        }
+    }
+}
+
+TEST_CASE("MultiShapeWavetable: readAt non-finite and out-of-range inputs", "[multiwt][readat]")
+{
+    MultiShapeWavetable unprepared;
+    REQUIRE(unprepared.readAt(0.25, 0.01f, 2.0f) == 0.0f);
+
+    MultiShapeWavetable wt;
+    wt.prepare(kSampleRate);
+    const float inf = std::numeric_limits<float>::infinity();
+    const double dinf = std::numeric_limits<double>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    // Non-finite phase reads at 0; tiny negative phase that rounds to 1.0
+    // reads at 0 (the same point of the cycle).
+    REQUIRE(wt.readAt(std::nan(""), 0.01f, 2.0f) == wt.readAt(0.0, 0.01f, 2.0f));
+    REQUIRE(wt.readAt(dinf, 0.01f, 2.0f) == wt.readAt(0.0, 0.01f, 2.0f));
+    REQUIRE(wt.readAt(-1e-20, 0.01f, 2.0f) == wt.readAt(0.0, 0.01f, 2.0f));
+    // Shape clamps like setShapePosition; NaN reads shape 0.
+    REQUIRE(wt.readAt(0.3, 0.01f, -4.0f) == wt.readAt(0.3, 0.01f, 0.0f));
+    REQUIRE(wt.readAt(0.3, 0.01f, 99.0f) == wt.readAt(0.3, 0.01f, 9.0f));
+    REQUIRE(wt.readAt(0.3, 0.01f, nan) == wt.readAt(0.3, 0.01f, 0.0f));
+    // NaN increment → lowest level (increment 0); infinite → highest.
+    REQUIRE(wt.readAt(0.3, nan, 2.0f) == wt.readAt(0.3, 0.0f, 2.0f));
+    REQUIRE(wt.readAt(0.3, inf, 2.0f) == wt.readAt(0.3, 0.4f, 2.0f));
+}
+
+TEST_CASE("MultiShapeWavetable: forward and reversed reads alias only by interpolation images", "[multiwt][readat][antialias]")
+{
+    // Exactly periodic read at increment k/F (k odd): rectangular-window FFT,
+    // harmonics in bins j·k.  The band limit (no table harmonic above
+    // Nyquist) leaves interpolation images as the only alias source; their
+    // energy, computed from the table actually played, bounds the measured
+    // alias (WavetableAnalysis.h).  A read that picked its level from the
+    // signed increment would play level 0 backwards (689 harmonics at 44.1
+    // kHz): every harmonic above Nyquist/f folds, tens of dB over the bound.
+    // A reversed read is the forward sequence mirrored in time, so its
+    // magnitude spectrum — and alias — is the same (to float rounding).
+    const int ks[] = {11, 93, 371, 1489, 5945, 11881}; // 7 Hz … 8 kHz
+    for (bool xf : {false, true})
+        for (float shape : {2.0f, 1.0f, 4.0f, 7.4f})
+            for (int k : ks)
+            {
+                MultiShapeWavetable wt;
+                wt.prepare(kSampleRate);
+                wt.setMipmapCrossfade(xf);
+                const float inc = static_cast<float>(k) / kFft;
+                auto read = [&](double p, float i) { return wt.readAt(p, i, shape); };
+                const auto table = wa::extractTable(read, kTable, inc);
+
+                // Band limit: no harmonic of the played table above Nyquist.
+                // Each level holds harmonics ≤ (sr/2)/bandEdge with f ≤ band
+                // edge, so j·inc ≤ 1/2 for every non-zero j; what is left is
+                // the rounding noise of the float table build.  Its sine
+                // argument 2π·h·i/N is rounded in float, an error of ≈ u·2πh
+                // rad (u = 2⁻²⁴) on a term of amplitude aₕ; for a 1/h series
+                // the per-sample error RMS is ≈ 2πu·√(H/3)/peak = 3.7e-6
+                // (H = 1024 harmonics, saw peak 1.85).  One DFT bin of such
+                // noise has amplitude ≈ 2·rms/√N = 1.6e-7 (N = 2048), and the
+                // largest of ≈ 1000 bins (Rayleigh, √(2 ln 1000) = 3.7×)
+                // ≈ 6e-7 → 1e-6.  A harmonic actually left above Nyquist
+                // would be the shape's own amplitude there.  The first
+                // harmonic checked is never above h = 352 (k = 93: level 1
+                // holds harmonics ≤ 344, Nyquist at h > 352), where the
+                // weakest shape checked, Spectral (2/h², normalised by a peak
+                // ≤ Σ 2/h² = 2.47) at morph weight 0.6 (shape 7.4), still has
+                // ≥ 0.6·2/(352²·2.47) = 3.9e-6.
+                const auto c = wa::harmonicAmplitudes(table);
+                for (int j = 1; j < kTable / 2; ++j)
+                    if (j * static_cast<double>(inc) > 0.5)
+                        REQUIRE(c[static_cast<size_t>(j)] < 1e-6);
+
+                std::vector<float> fwd(kFft), rev(kFft);
+                for (int n = 0; n < kFft; ++n)
+                {
+                    const double ph = static_cast<double>(n) * k / kFft;
+                    fwd[static_cast<size_t>(n)] = wt.readAt(ph, inc, shape);
+                    rev[static_cast<size_t>(n)] = wt.readAt(-ph, -inc, shape);
+                }
+                const double bound = wa::aliasRatioBound(table, inc, kFft) + kRoundingFloor;
+                const double aFwd = wa::measuredAliasRatio(fwd, k);
+                const double aRev = wa::measuredAliasRatio(rev, k);
+                INFO("xf " << xf << " shape " << shape << " k " << k << " fwd " << wa::toDb(aFwd)
+                           << " rev " << wa::toDb(aRev) << " bound " << wa::toDb(bound));
+                REQUIRE(aFwd <= bound);
+                REQUIRE(aRev <= bound);
+                // Mirror identity: rev[n] = fwd[−n], |X_rev(b)| = |X_fwd(b)|.
+                // 0.01 dB (0.23 %) is far above float-rounding differences.
+                REQUIRE(std::fabs(wa::toDb(aRev) - wa::toDb(aFwd)) < 0.01);
+            }
+}
+
+TEST_CASE("MultiShapeWavetable: through-zero phase modulation stays band-limited", "[multiwt][readat][antialias]")
+{
+    // Pure phase modulation through zero: φ(n) = A·sin(2π n j/F), so the
+    // increment swings between ±fmax and crosses zero twice per period.
+    // The read is F-periodic with j periods: legitimate content sits on bins
+    // that are multiples of j, folded content does not (j odd).
+    //
+    // Bound: at fm = j·sr/F = 2 Hz the read is locally a stationary read at
+    // the instantaneous increment (PM sidebands reach only a few fm past the
+    // instantaneous frequency, and the crossfade weight of a harmonic within
+    // 10 Hz of Nyquist is ≤ 2·10/22050 → < −60 dB below its amplitude).  The
+    // alias of a locally stationary signal is the power-weighted mean of the
+    // local alias ratios, so it cannot exceed their maximum over the
+    // increments visited — computed from the tables played (image energy,
+    // no coherence: the PM read is not periodic in any table harmonic).
+    const int j = 3;
+    MultiShapeWavetable wt;
+    wt.prepare(kSampleRate);
+    wt.setMipmapCrossfade(true);
+    for (float shape : {2.0f, 4.0f})
+        for (double fmax : {1000.0, 3000.0, 8000.0})
+        {
+            const double incMax = fmax / kSampleRate;
+            const double amp = incMax / (2.0 * M_PI * j / kFft);
+            std::vector<float> y(kFft);
+            for (int n = 0; n < kFft; ++n)
+            {
+                const double th = 2.0 * M_PI * n * j / kFft;
+                y[static_cast<size_t>(n)] =
+                    wt.readAt(amp * std::sin(th), static_cast<float>(incMax * std::cos(th)), shape);
+            }
+            double worst = 0.0;
+            auto read = [&](double p, float i) { return wt.readAt(p, i, shape); };
+            for (int i = 0; i <= 400; ++i)
+            {
+                const float inc = static_cast<float>(incMax * i / 400.0);
+                worst = std::max(worst, wa::predictedAliasRatio(wa::extractTable(read, kTable, inc), inc));
+            }
+            const double measured = wa::measuredAliasRatio(y, j);
+            INFO("shape " << shape << " fmax " << fmax << " measured " << wa::toDb(measured)
+                          << " worst stationary " << wa::toDb(worst));
+            REQUIRE(measured <= worst + kRoundingFloor);
+        }
+}
+
+TEST_CASE("MultiShapeWavetable: mipmap crossfade leaves no spectral step at band edges", "[multiwt][readat]")
+{
+    // The table played at each increment, read back exactly (fraction 0),
+    // gives the harmonic amplitudes as a function of the increment.  Across
+    // each band edge b = 32·2^k Hz, compare b·(1 − ε) with b·(1 + ε).
+    //
+    // Crossfade: below the edge the blend is 2ε·T_k + (1 − 2ε)·T_k+1, above
+    // it (1 − ε)·T_k+1 + ε·T_k+2 (or T_k+1 alone at the top level), so any
+    // harmonic moves by ≤ ε·(2A + A + A) = 4εA, A = largest harmonic
+    // amplitude of any table.  ε itself is off by the float rounding of
+    // the increment and of |inc|·sr (relative u = 2⁻²⁴ each), so
+    // 4(ε + 2u)A.  Each read rounds:
+    // the shape morph a + f·(b − a) (3 roundings) and the level blend
+    // (3 more) of values ≤ 1.05, ≤ 6.3u per sample on each side; a DFT
+    // amplitude of an error ≤ E is ≤ 2E, so the two sides add ≤ 2·2·6.3u
+    // = 25.2u.  The switch instead drops every harmonic above the next
+    // level's limit at once: at least the amplitude of the first dropped
+    // one.
+    const double eps = 1e-5;
+    for (float shape : {2.0f, 1.0f, 3.5f})
+    {
+        MultiShapeWavetable on, off;
+        on.prepare(kSampleRate);
+        off.prepare(kSampleRate);
+        on.setMipmapCrossfade(true);
+        for (int k = 0; k < MultiShapeWavetable::kMipmapLevels - 1; ++k)
+        {
+            const double edge = 32.0 * std::pow(2.0, k);
+            const auto below = static_cast<float>(edge * (1.0 - eps) / kSampleRate);
+            const auto above = static_cast<float>(edge * (1.0 + eps) / kSampleRate);
+            auto readOn = [&](double p, float i) { return on.readAt(p, i, shape); };
+            auto readOff = [&](double p, float i) { return off.readAt(p, i, shape); };
+            const auto onLo = wa::harmonicAmplitudes(wa::extractTable(readOn, kTable, below));
+            const auto onHi = wa::harmonicAmplitudes(wa::extractTable(readOn, kTable, above));
+            const auto offLo = wa::harmonicAmplitudes(wa::extractTable(readOff, kTable, below));
+            const auto offHi = wa::harmonicAmplitudes(wa::extractTable(readOff, kTable, above));
+            double ampMax = 0.0, stepOn = 0.0, stepOff = 0.0;
+            for (size_t h = 1; h < onLo.size(); ++h)
+            {
+                ampMax = std::max({ampMax, offLo[h], offHi[h]});
+                stepOn = std::max(stepOn, std::fabs(onHi[h] - onLo[h]));
+                stepOff = std::max(stepOff, std::fabs(offHi[h] - offLo[h]));
+            }
+            constexpr double u = 5.96e-8; // 2⁻²⁴
+            const double bound = 4.0 * (eps + 2.0 * u) * ampMax + 25.2 * u;
+            INFO("shape " << shape << " edge " << edge << " stepOn " << stepOn << " stepOff " << stepOff
+                          << " bound " << bound);
+            REQUIRE(stepOn <= bound);
+            REQUIRE(stepOff > 10.0 * bound); // the switch's step is resolvable here
+        }
+    }
+}
+
+TEST_CASE("MultiShapeWavetable: process() with the crossfade off computes what it computed before readAt existed", "[multiwt][readat]")
+{
+    // Reference model: the process() body as it stood before readAt and the
+    // crossfade were added (float phase, float index, level from the set
+    // frequency, two lerps and a morph), running on the library's own
+    // tables.  The tables are read back through readAt at sample points
+    // (fraction 0) and integer shapes (morph weight 0), which return the
+    // stored value exactly (x + 0·(y − x) = x), so the model is independent
+    // of how the tables were built (libm) and the comparison is bit-exact.
+    constexpr int N = MultiShapeWavetable::kTableSize;
+    constexpr int S = MultiShapeWavetable::shapeCount();
+    constexpr int L = MultiShapeWavetable::kMipmapLevels;
+    for (float sr : {44100.0f, 48000.0f, 96000.0f})
+    {
+        MultiShapeWavetable probe;
+        probe.prepare(sr);
+        // Level k serves (16·2^k, 32·2^k] Hz: 0.75 × its band limit picks it.
+        std::vector<float> tables(static_cast<size_t>(S) * L * N);
+        auto at = [&](int s, int l, int i) -> float& {
+            return tables[(static_cast<size_t>(s) * L + static_cast<size_t>(l)) * N + static_cast<size_t>(i)];
+        };
+        for (int l = 0; l < L; ++l)
+        {
+            const float inc = 0.75f * 32.0f * std::ldexp(1.0f, l) / sr;
+            REQUIRE(MultiShapeWavetable::mipmapLevelFor(inc * sr) == l);
+            for (int s = 0; s < S; ++s)
+                for (int i = 0; i < N; ++i)
+                    at(s, l, i) = probe.readAt(static_cast<double>(i) / N, inc, static_cast<float>(s));
+        }
+
+        // Frequencies: every band edge 32·2^k Hz and its float neighbours
+        // (where the level switches), plus a spread across the range.
+        std::vector<float> freqs;
+        for (int k = 0; k < L; ++k)
+        {
+            const float edge = 32.0f * std::ldexp(1.0f, k);
+            freqs.push_back(edge);
+            freqs.push_back(std::nextafter(edge, 0.0f));
+            freqs.push_back(std::nextafter(edge, 1e9f));
+            // At these rates no frequency within 64 ulps of an edge has an
+            // increment (f/sr)·sr that rounds across it (the round trip is
+            // off by ≤ 1–2 ulps), so the level from the frequency (process)
+            // and from the increment (readAt) agree at every frequency.
+            float lo = edge, hi = edge;
+            for (int u = 0; u < 64; ++u)
+            {
+                lo = std::nextafter(lo, 0.0f);
+                hi = std::nextafter(hi, 1e9f);
+                for (float f : {lo, hi})
+                    REQUIRE(MultiShapeWavetable::mipmapLevelFor(f) == MultiShapeWavetable::mipmapLevelFor((f / sr) * sr));
+            }
+        }
+        for (float f = 7.3f; f < sr * 0.5f; f *= 1.37f)
+            freqs.push_back(f);
+
+        for (float shapePos : {0.0f, 2.0f, 2.5f, 6.37f, 9.0f})
+        {
+            MultiShapeWavetable wt;
+            wt.prepare(sr);
+            wt.setShapePosition(shapePos);
+            float phase = 0.0f; // the model's own state, as process() kept it
+            for (float f : freqs)
+            {
+                wt.setFrequency(f);
+                const float freqHz = wt.getFrequency();
+                const float phaseInc = freqHz / sr;
+                const int level = MultiShapeWavetable::mipmapLevelFor(freqHz);
+                const float pos01 = wt.getShapePosition();
+                const int idxA = static_cast<int>(pos01);
+                const int idxB = std::min(idxA + 1, S - 1);
+                const float frac = pos01 - static_cast<float>(idxA);
+                for (int n = 0; n < 300; ++n)
+                {
+                    phase += phaseInc;
+                    phase -= std::floor(phase);
+                    const float pos = phase * static_cast<float>(N);
+                    int i0 = static_cast<int>(pos);
+                    if (i0 >= N) i0 = N - 1;
+                    const int i1 = (i0 + 1) % N;
+                    const float sf = pos - static_cast<float>(i0);
+                    const float a = at(idxA, level, i0) + sf * (at(idxA, level, i1) - at(idxA, level, i0));
+                    const float b = at(idxB, level, i0) + sf * (at(idxB, level, i1) - at(idxB, level, i0));
+                    const float expected = a + frac * (b - a);
+                    const float got = wt.process();
+                    INFO("sr " << sr << " freq " << f << " shape " << shapePos << " n " << n);
+                    REQUIRE(got == expected);
+                }
+            }
+        }
     }
 }

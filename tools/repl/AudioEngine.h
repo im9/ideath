@@ -32,6 +32,8 @@
 #include <ideath/BowedString.h>
 #include <ideath/LowPassGateVoice.h>
 #include <ideath/MultiShapeWavetable.h>
+#include <ideath/WavetableBank.h>
+#include <ideath/PolyBlep.h>
 #include <ideath/DXFMSynth.h>
 #include <ideath/MatrixSynth.h>
 #include <ideath/Chorus.h>
@@ -90,6 +92,29 @@ private:
     BowedString bowed_;
     LowPassGateVoice ping_;
     MultiShapeWavetable multiwt_;
+
+    // WavetableBank source: 8 frames, rebuilt on the audio thread one
+    // bounded buildStep per block.  Preset frames are computed in prepare()
+    // (off the audio thread), so starting a build only copies them in.
+    static constexpr int kBankFrames = 8;
+    static constexpr int kBankHarmonics = WavetableBank::kMaxHarmonics;
+    static constexpr int kBankDrawnLength = 2048;
+    WavetableBank bank_{kBankFrames};
+    float bankHarmAmps_[kBankFrames][kBankHarmonics] = {};
+    float bankHarmPhases_[kBankHarmonics] = {};
+    float bankDrawn_[kBankFrames][kBankDrawnLength] = {};
+    int bankBuiltRequest_ = 0;   // last bankRequest whose build has started
+    void startBankBuild();       // retried each block while a swap runs
+
+    // Table sources (multiwt, bank) are read with readAt on these phases
+    // (cycles in [0, 1)): the table, the hard-sync master and the PM sine.
+    double tablePhase_ = 0.0;
+    double tableMaster_ = 0.0;
+    double tablePmPhase_ = 0.0;
+    PolyBlep tableBlep_;
+    float processTableSource(float freq);
+    float readTable(double phase, float increment) const;
+
     DXFMSynth dxfm_;
     MatrixSynth6 mfm_;
     float mfmPendingVelocity_ = -1.0f; // note start for mfm_ at the next sample (−1: none)

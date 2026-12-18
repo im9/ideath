@@ -49,6 +49,8 @@ add_library(ideath STATIC
     src/LowPassGate.cpp
     src/LowPassGateVoice.cpp
     src/MultiShapeWavetable.cpp
+    src/WavetableBank.cpp
+    src/PolyBlep.cpp
     src/DXFMSynth.cpp
     src/MatrixFM.cpp
     src/MatrixSynth.cpp
@@ -161,6 +163,8 @@ if(TN_DSP_BUILD_TESTS)
         tests/test_BowedString.cpp
         tests/test_LowPassGate.cpp
         tests/test_MultiShapeWavetable.cpp
+        tests/test_WavetableBank.cpp
+        tests/test_PolyBlep.cpp
         tests/test_DXFMSynth.cpp
         tests/test_MatrixFM.cpp
         tests/test_MatrixSynth.cpp

@@ -18,6 +18,39 @@ namespace ideath {
 ///
 /// Shape morphing: `setShapePosition(p)` with `p in [0, shapeCount-1]` linearly
 /// interpolates between adjacent shapes in enum order.  E.g. p=2.5 morphs Saw↔Triangle.
+///
+/// Two ways to read:
+///   - `process()` advances the internal phase by `frequency / sampleRate`.
+///   - `readAt(phase, phaseIncrement, shapePosition)` is stateless: the caller
+///     owns the phase, so it can run backwards, be distorted (mirror, steps,
+///     bends) or phase-modulated through zero.  The mipmap is chosen from
+///     |phaseIncrement| — the phase advance per sample, whatever its sign —
+///     so a reversed or through-zero read is band-limited exactly as a forward
+///     read at the same speed.  `readAt(getPhase(), getFrequency() / sr,
+///     getShapePosition())` right after `process()` returns the same value,
+///     bit for bit (with the crossfade off, `process()` picks its level from
+///     the frequency and `readAt` from increment × sr; the two could only
+///     differ for a frequency whose increment rounds across a band edge
+///     32·2^k Hz, which no frequency does at 44.1, 48 or 96 kHz — tested).
+///
+/// Mipmap crossfade (`setMipmapCrossfade(true)`, off by default): a read at
+/// |inc|·sr = f inside the octave (b/2, b] of level k (b = its band limit)
+/// blends level k and level k+1 by t = f/(b/2) − 1, so harmonics that level
+/// k+1 drops fade out linearly across the octave instead of switching off at
+/// b.  The spectrum is then a continuous function of the increment (no step
+/// when a PM'd increment crosses a band edge every few samples) and stays
+/// alias-free: level k is alias-free for f ≤ b and level k+1 holds fewer
+/// harmonics.  A harmonic's weight falls to 0 by the time it reaches Nyquist
+/// (weight ≤ 2·(1 − F/Nyquist) at its frequency F), so the top octave is
+/// darker than with the switch.  Costs a second table read inside the
+/// octave.  Off, every output is bit-identical with the switch (the
+/// behaviour before the option existed).
+///
+/// Output ceiling ±1.05 for `process()` and `readAt()` alike: every table
+/// (each shape at each level) is peak-normalised to 1, and linear
+/// interpolation, the shape morph and the level crossfade are convex mixes
+/// of table values, so |out| ≤ 1 up to float rounding; the contract keeps
+/// 0.05 of headroom.
 class MultiShapeWavetable
 {
 public:
@@ -62,6 +95,20 @@ public:
 
     float process();
 
+    /// Stateless read (const, no allocation, no lock: safe from any thread
+    /// after `prepare()`).  `phase` is any real number, wrapped to [0, 1)
+    /// (a non-finite phase reads at 0); `phaseIncrement` is the phase advance
+    /// per sample (cycles/sample, either sign) and only chooses the mipmap,
+    /// by |phaseIncrement|·sampleRate as `mipmapLevelFor`; `shapePosition`
+    /// is clamped to [0, shapeCount() − 1] (NaN reads shape 0).  Honours
+    /// `setMipmapCrossfade`.  Returns 0 before `prepare()`.
+    float readAt(double phase, float phaseIncrement, float shapePosition) const;
+
+    /// Opt-in crossfade between adjacent mipmap levels (see the class
+    /// comment).  Applies to `process()` and `readAt()`.  Default off.
+    void setMipmapCrossfade(bool on) { mipmapCrossfade_ = on; }
+    bool getMipmapCrossfade() const { return mipmapCrossfade_; }
+
     float getPhase() const { return phase_; }
     float getFrequency() const { return freqHz_; }
     float getShapePosition() const { return shapePos_; }
@@ -84,11 +131,17 @@ private:
     /// at init time only; `process()` reads the pointer with no synchronisation.
     static const TableSet& getOrBuildTables(float sampleRate);
 
+    /// Shared by process() and readAt(): phase already in [0, 1).
+    /// `freqHz` (≥ 0) chooses the level(s).
+    float readWrapped(double phase01, float freqHz, float shapePos) const;
+    float readLevel(int level, int i0, int i1, float sf, float shapePos) const;
+
     float sampleRate_ = 44100.0f;
     float phase_ = 0.0f;
     float phaseInc_ = 0.0f;
     float freqHz_ = 0.0f;
     float shapePos_ = 0.0f;
+    bool mipmapCrossfade_ = false;
     const TableSet* tables_ = nullptr;
 };
 

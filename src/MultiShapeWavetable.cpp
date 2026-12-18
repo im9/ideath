@@ -361,19 +361,40 @@ float MultiShapeWavetable::process()
 
     if (tables_ == nullptr) return 0.0f;
 
-    const int level = mipmapLevelFor(freqHz_);
+    // Crossfade off: the level comes from the set frequency, exactly as
+    // before the option existed (bit-identical output).  Crossfade on: from
+    // |increment| × sr, the same quantity readAt() uses, so readAt() with
+    // getFrequency() / sr reproduces process() bit for bit.
+    const float freq = mipmapCrossfade_ ? std::fabs(phaseInc_) * sampleRate_ : freqHz_;
+    return readWrapped(static_cast<double>(phase_), freq, shapePos_);
+}
 
+float MultiShapeWavetable::readAt(double phase, float phaseIncrement, float shapePosition) const
+{
+    if (tables_ == nullptr) return 0.0f;
+
+    // Wrap to [0, 1) in double.  p - floor(p) can round up to exactly 1.0
+    // for a tiny negative phase (-1e-20 → 1 - 1e-20 → 1.0); 1.0 and 0.0 are
+    // the same point of the cycle, so both that case and a non-finite phase
+    // (inf - inf = NaN) read at 0.
+    double p = phase - std::floor(phase);
+    if (!(p >= 0.0 && p < 1.0)) p = 0.0;
+
+    float freq = std::fabs(phaseIncrement) * sampleRate_;
+    if (!(freq >= 0.0f)) freq = 0.0f; // NaN increment → lowest level
+
+    const float maxPos = static_cast<float>(kShapeCount - 1);
+    const float pos = (shapePosition >= 0.0f) ? std::min(shapePosition, maxPos) : 0.0f; // NaN → 0
+
+    return readWrapped(p, freq, pos);
+}
+
+float MultiShapeWavetable::readLevel(int level, int i0, int i1, float sf, float shapePos) const
+{
     // Shape morph: integer index + fractional crossfade between adjacent shapes.
-    const int idxA = static_cast<int>(shapePos_);
+    const int idxA = static_cast<int>(shapePos);
     const int idxB = std::min(idxA + 1, kShapeCount - 1);
-    const float frac = shapePos_ - static_cast<float>(idxA);
-
-    // Wavetable sample interpolation.  Phase ∈ [0,1) → index ∈ [0, kTableSize).
-    const float pos = phase_ * static_cast<float>(kTableSize);
-    int i0 = static_cast<int>(pos);
-    if (i0 >= kTableSize) i0 = kTableSize - 1;
-    const int i1 = (i0 + 1) % kTableSize;
-    const float sf = pos - static_cast<float>(i0);
+    const float frac = shapePos - static_cast<float>(idxA);
 
     const auto& tA = tables_->shapes[idxA][level];
     const auto& tB = tables_->shapes[idxB][level];
@@ -382,6 +403,32 @@ float MultiShapeWavetable::process()
     const float b = tB[i0] + sf * (tB[i1] - tB[i0]);
 
     return a + frac * (b - a);
+}
+
+float MultiShapeWavetable::readWrapped(double phase01, float freqHz, float shapePos) const
+{
+    // Wavetable sample interpolation.  Phase ∈ [0,1) → index ∈ [0, kTableSize).
+    // For a phase that came from a float (process()), phase × 2048 and its
+    // fractional part are exact in double and in float alike, so this is the
+    // same index and fraction the float-only read computed.
+    const double pos = phase01 * static_cast<double>(kTableSize);
+    int i0 = static_cast<int>(pos);
+    if (i0 >= kTableSize) i0 = kTableSize - 1;
+    const int i1 = (i0 + 1) % kTableSize;
+    const float sf = static_cast<float>(pos - static_cast<double>(i0));
+
+    const int level = mipmapLevelFor(freqHz);
+    const float y = readLevel(level, i0, i1, sf, shapePos);
+    if (!mipmapCrossfade_ || level == kMipmapLevels - 1) return y;
+
+    // Octave (lo, 2·lo] of this level, lo = half its band limit: blend
+    // toward the next (darker) level by t = f/lo − 1, reaching it exactly at
+    // the band edge where mipmapLevelFor switches — continuous on both sides.
+    const float lo = 0.5f * kMipmapFreqs[level];
+    if (freqHz <= lo) return y;
+    const float t = std::min(freqHz / lo - 1.0f, 1.0f);
+    const float yNext = readLevel(level + 1, i0, i1, sf, shapePos);
+    return y + t * (yNext - y);
 }
 
 } // namespace ideath

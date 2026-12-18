@@ -71,6 +71,11 @@ Each stage can be independently enabled/disabled. LFO and Portamento act as modu
 | `osc <saw\|square> <freq>` | Oscillator source |
 | `wt <square\|saw\|tri\|sine> <freq>` | Wavetable source (Game Boy 4-bit, chiptune) |
 | `multiwt <shape\|pos> <freq>` | MultiShapeWavetable source (multi-shape, mipmap anti-aliased). Shape names: `sine`, `square`, `saw`, `tri`, `pulse`, `super`, `metal`, `spec`, `formA`, `formO`. Numeric arg = morph position 0-9 (fractional crossfades between shapes). |
+| `multiwt xfade <on\|off>` | Fractional crossfade between adjacent mipmap levels, so a pitch sweep across a level boundary has no spectral step (off: the hard level switch). The REPL reads `multiwt` with `readAt` on its own double-precision phase through the sync corrector (one sample of latency), so its output is not sample-identical with REPL builds before `bank` / `tpm` / `tsync` existed even with the crossfade off; the library's `process()` is. |
+| `bank <harm\|drawn> [freq]` | WavetableBank source, 8 frames. `harm`: frames from harmonic amplitudes, ≈ sine → saw (alternating-sign series, so the wrap at phase 0 is continuous); `drawn`: frames from 2048 samples of a phase-distorted sine, smooth → sharp. Each call rebuilds the bank on the audio thread in bounded steps (one per block) while the old bank keeps playing, then crossfades into it over 10 ms. |
+| `bankpos <pos>` | Bank frame position 0-7; fractional values crossfade adjacent frames. |
+| `tpm <index> [ratio]` | Phase modulation of the table sources (`multiwt`, `bank`): a sine at `ratio` × the note frequency (default 1, 0.01-16), peak phase deviation `index` radians (0-25, 0 = off). Above index 1 at ratio 1 the read runs backwards through zero; the mipmap follows the instantaneous increment either way. |
+| `tsync <ratio\|off>` | Hard sync of the table sources (`off` or `0` turns it off): the table runs at `ratio` (1-16) × the note frequency and restarts at every cycle of a master at the note frequency. Each restart is band-limited with a PolyBLEP step and a PolyBLAMP slope correction (one sample of latency). |
 | `noise` | White noise source |
 | `fm <algo> [r1:l1] [r2:l2] [r3:l3] [r4:l4]` | FMSynth source (YM2612 chiptune, 4 op × 8 algo) |
 | `fmfb <op 0-3> <amount>` | Set FMSynth operator feedback |
