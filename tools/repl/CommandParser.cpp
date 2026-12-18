@@ -54,6 +54,22 @@ ideath REPL commands:
                                 Shape names: sine, square, saw, tri, pulse, super,
                                 metal, spec, formA, formO. Numeric arg = morph
                                 position 0-9 (fractional crossfades between shapes).
+  multiwt xfade <on|off>        Crossfade between mipmap levels (no spectral
+                                step when the pitch sweeps across a level).
+  bank <harm|drawn> [freq]      WavetableBank source, 8 frames. harm: harmonic
+                                frames, sine-like -> saw; drawn: 2048-sample
+                                frames, phase-distorted sine (smooth -> sharp).
+                                Re-sending rebuilds on the audio thread while
+                                the old bank plays, then crossfades (10 ms).
+  bankpos <pos>                 Frame position 0-7 (fractional = crossfade).
+  tpm <index> [ratio]           Phase modulation of the table sources (multiwt,
+                                bank): sine at ratio x note freq (default 1),
+                                peak deviation <index> radians (0 = off; above
+                                1 at ratio 1 the read runs through zero).
+  tsync <ratio|off>             Hard sync of the table sources (0 = off): table at
+                                ratio (1-16) x the note freq, reset by a master
+                                at the note freq; resets corrected (PolyBLEP
+                                step + PolyBLAMP slope).
   noise                         Noise source
   fm <algo> [ratios] [levels]   FM synth source (YM2612 chiptune, algo 0-7)
   dxfm <algo 1-32> [r1:l1 ... r6:l6]
@@ -266,6 +282,19 @@ bool parseCommand(const std::string& line, SharedState& shared)
         // multiwt <shape_name | position> [freq]
         // Shape names map to MultiShapeWavetable::Shape enum positions.
         // Numeric arg → morph position (fractional crossfade between shapes).
+        if (tokens.size() > 1 && tokens[1] == "xfade")
+        {
+            // multiwt xfade <on|off>: changes nothing else (not the source).
+            if (tokens.size() < 3)
+            {
+                std::cout << "usage: multiwt xfade <on|off>  (now "
+                          << (shared.staging.multiwtXfade ? "on" : "off") << ")" << std::endl;
+                return true;
+            }
+            shared.staging.multiwtXfade = (tokens[2] == "on" || tokens[2] == "1");
+            shared.paramsReady.store(true, std::memory_order_release);
+            return true;
+        }
         shared.staging.source = SourceType::MultiShape;
         if (tokens.size() > 1)
         {
@@ -286,6 +315,51 @@ bool parseCommand(const std::string& line, SharedState& shared)
         }
         if (tokens.size() > 2)
             shared.staging.frequency = parseFloat(tokens[2], 440.0f);
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "bank")
+    {
+        // bank <harm|drawn> [freq]: every call requests a rebuild.
+        shared.staging.source = SourceType::Bank;
+        if (tokens.size() > 1)
+            shared.staging.bankPreset = (tokens[1] == "drawn") ? 1 : 0;
+        if (tokens.size() > 2)
+            shared.staging.frequency = parseFloat(tokens[2], 440.0f);
+        ++shared.staging.bankRequest;
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "bankpos")
+    {
+        if (tokens.size() > 1)
+            shared.staging.bankPosition = std::clamp(parseFloat(tokens[1], 0.0f), 0.0f, 7.0f);
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "tpm")
+    {
+        // tpm <index radians> [ratio]
+        if (tokens.size() > 1)
+            shared.staging.tablePmIndex = std::clamp(parseFloat(tokens[1], 0.0f), 0.0f, 25.0f);
+        if (tokens.size() > 2)
+            shared.staging.tablePmRatio = std::clamp(parseFloat(tokens[2], 1.0f), 0.01f, 16.0f);
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "tsync")
+    {
+        // tsync <ratio 1-16 | off>; 0 (or anything that does not parse as a
+        // positive number) also turns it off.
+        if (tokens.size() > 1)
+        {
+            const float r = (tokens[1] == "off") ? 0.0f : parseFloat(tokens[1], 0.0f);
+            shared.staging.tableSyncRatio = (r > 0.0f) ? std::clamp(r, 1.0f, 16.0f) : 0.0f;
+        }
         shared.paramsReady.store(true, std::memory_order_release);
         return true;
     }

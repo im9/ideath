@@ -18,7 +18,7 @@ static constexpr int kMaxSeqSteps = 64;
 /// The REPL engine runs at a fixed rate (main.cpp opens the device at it).
 inline constexpr float kReplSampleRate = 44100.0f;
 
-enum class SourceType { Oscillator, Wavetable, Noise, FM, Unison, KarplusStrong, Modal, Harmonic, Bowed, Ping, MultiShape, DXFM, MatrixFM, None };
+enum class SourceType { Oscillator, Wavetable, Noise, FM, Unison, KarplusStrong, Modal, Harmonic, Bowed, Ping, MultiShape, Bank, DXFM, MatrixFM, None };
 enum class OscWaveform { Saw, Square };
 enum class WtShape { Square, Saw, Triangle, Sine };
 enum class FilterType { Off, Lowpass, Highpass, Bandpass };
@@ -227,6 +227,27 @@ struct VoiceParams
     // 8=FormantA, 9=FormantO).  Fractional values crossfade between adjacent
     // shapes; the REPL command accepts a shape name OR a float position.
     float multiwtPosition = 0.0f;
+    bool  multiwtXfade = false;    // fractional crossfade between mipmap levels
+
+    // WavetableBank (8 frames, crossfaded by `bankPosition` 0-7).  Presets:
+    // 0 = harmonic frames (sine-like → saw, alternating-sign series so the
+    // wrap at phase 0 is continuous), 1 = drawn frames (2048 samples of a
+    // phase-distorted sine, smooth → resonant).  `bankRequest` is bumped by
+    // every `bank` command; the engine rebuilds on the audio thread in
+    // bounded steps and the old bank keeps playing until the swap fade.
+    int   bankPreset = 0;
+    int   bankRequest = 0;
+    float bankPosition = 0.0f;
+
+    // Table-source modulation (multiwt and bank, both read with readAt):
+    // phase modulation by a sine at ratio × the note frequency, peak phase
+    // deviation `tablePmIndex` radians (index > 1 at ratio 1 runs the read
+    // through zero), and hard sync to a master at the note frequency with
+    // the table at `tableSyncRatio` × it (0 = off), its resets corrected by
+    // PolyBlep (step + slope).
+    float tablePmIndex = 0.0f;
+    float tablePmRatio = 1.0f;
+    float tableSyncRatio = 0.0f;
 
     // DXFMSynth (DX7-style general-purpose FM, distinct from chiptune-focused
     // FMSynth).  32 algorithms, 6 ops, per-op ratio/level/feedback/detune.

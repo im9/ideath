@@ -36,6 +36,8 @@
 #include <ideath/Wavefolder.h>
 #include <ideath/Wavetable.h>
 #include <ideath/MultiShapeWavetable.h>
+#include <ideath/WavetableBank.h>
+#include <ideath/PolyBlep.h>
 #include <ideath/Chorus.h>
 #include <ideath/Phaser.h>
 
@@ -231,6 +233,106 @@ TEST_CASE("Bench: MultiShapeWavetable", "[bench]")
         float acc = 0.0f;
         for (int i = 0; i < kBlock; ++i)
             acc += morph.process();
+        return acc;
+    };
+
+    // Mipmap crossfade on: 440 Hz is in the level with band limit 512 Hz,
+    // inside its blend octave (256, 512], so two levels are read and mixed
+    // (the option's upper-bound cost; every frequency from 16 Hz to
+    // 4096 Hz is inside some level's blend octave).
+    ideath::MultiShapeWavetable xfade;
+    xfade.prepare(kSR);
+    xfade.setFrequency(440.0f);
+    xfade.setShape(ideath::MultiShapeWavetable::Shape::Saw);
+    xfade.setMipmapCrossfade(true);
+
+    BENCHMARK("MultiShapeWavetable::process (Saw, crossfade)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+            acc += xfade.process();
+        return acc;
+    };
+
+    // Stateless read on a caller-owned double phase.
+    double phase = 0.0;
+    const float inc = 440.0f / kSR;
+    BENCHMARK("MultiShapeWavetable::readAt (Saw)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+        {
+            acc += saw.readAt(phase, inc, 2.0f);
+            phase += inc;
+            phase -= std::floor(phase);
+        }
+        return acc;
+    };
+}
+
+TEST_CASE("Bench: WavetableBank", "[bench]")
+{
+    // 16 harmonic frames (saw-like), read between frames 7 and 8 (two
+    // frames × two levels: every read blends four table reads).
+    static ideath::WavetableBank bank(16);
+    bank.prepare(kSR);
+    bank.setSwapTime(0.0f); // the build bench below swaps every iteration
+    float amps[ideath::WavetableBank::kMaxHarmonics];
+    for (int h = 1; h <= ideath::WavetableBank::kMaxHarmonics; ++h)
+        amps[h - 1] = 0.5f / static_cast<float>(h);
+    auto stage = [&] {
+        bank.beginBuild(16);
+        for (int f = 0; f < 16; ++f)
+            bank.setFrameHarmonics(f, amps, nullptr, ideath::WavetableBank::kMaxHarmonics);
+    };
+    stage();
+    bank.buildAll();
+
+    double phase = 0.0;
+    const float inc = 440.0f / kSR;
+    BENCHMARK("WavetableBank::readAt (16 frames, pos 7.5)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+        {
+            acc += bank.readAt(phase, inc, 7.5f);
+            bank.advance();
+            phase += inc;
+            phase -= std::floor(phase);
+        }
+        return acc;
+    };
+
+    // Whole rebuild of the 16 frames (stage + every buildStep): 605 184
+    // work units, so ns/unit = mean / 605 184.
+    BENCHMARK("WavetableBank build (16 harmonic frames)")
+    {
+        stage();
+        int steps = 0;
+        while (!bank.buildStep())
+            ++steps;
+        return steps;
+    };
+}
+
+TEST_CASE("Bench: PolyBlep", "[bench]")
+{
+    // A step and a ramp every 64 samples (a hard sync at 750 Hz) on top of
+    // the per-sample pass-through.
+    ideath::PolyBlep blep;
+    blep.prepare(kSR);
+    BENCHMARK("PolyBlep::process (event every 64 samples)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+        {
+            if ((i & 63) == 0)
+            {
+                blep.addStep(0.3f, -1.0f);
+                blep.addRamp(0.3f, 0.01f);
+            }
+            acc += blep.process(static_cast<float>(i & 63) * (1.0f / 64.0f));
+        }
         return acc;
     };
 }

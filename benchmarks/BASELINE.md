@@ -36,6 +36,11 @@ than comparing cross-host.
 | Wavetable::process                 |           2.755 µs |        5.38 |
 | MultiShapeWavetable::process (Saw) |           2.804 µs |        5.48 |
 | MultiShapeWavetable::process (morph)|          3.035 µs |        5.93 |
+| MultiShapeWavetable::process (Saw, crossfade) ⁵ | 2.654 µs |  5.18 |
+| MultiShapeWavetable::readAt (Saw) ⁵ |          2.613 µs |        5.10 |
+| WavetableBank::readAt (16 frames, pos 7.5) ⁵ |  4.793 µs |      9.36 |
+| WavetableBank build (16 harmonic frames) ⁵ | 888.7 µs / build | 1.47 ns / work unit |
+| PolyBlep::process (event every 64 samples) ⁵ |  1.011 µs |      1.97 |
 | UnisonOscillator::process          |           9.179 µs |       17.93 |
 | UnisonOscillator::process (7 v drift, setDetune/sample) ³ | 19.449 µs | 37.99 |
 | Noise::process                     |           1.610 µs |        3.14 |
@@ -140,6 +145,25 @@ than comparing cross-host.
     function: two halfband FIRs (24 MACs each per base sample) and two
     ADAA steps.
 
+- ⁵ Measured 2026-12-18 on the same Apple M2 Max host (load average ≈ 2).
+  The two existing `MultiShapeWavetable::process` rows were A/B'd against
+  main (both bench builds run alternately five times, 100 samples each):
+  medians Saw 2.582 → 2.589 µs (+0.3 %), morph 2.634 → 2.675 µs (+1.6 %),
+  within run-to-run spread — `process()` now goes through the shared
+  read path with a double phase index, no measurable cost; the rows keep
+  their 2026-04-17 values.  The crossfade row reads two levels (440 Hz in
+  the 256–512 Hz blend octave): +4.7 % over the Saw row in the same run (2.654 vs 2.535 µs).
+  `WavetableBank::readAt` at a fractional frame position always reads four
+  tables (two frames × two levels) and includes `advance()`.  The build
+  row is a whole 16-frame rebuild of harmonic frames, 605 184 work units:
+  1.47 ns per unit, so the default `buildStep` budget (32 768 units) costs
+  ≈ 48 µs per call on this host — 1.7 % of a 128-sample block at 44.1 kHz
+  (2.9 ms).  Sample frames cost more per unit (a separate timing harness,
+  best of five 16-frame builds at the default budget: 2.71 ns/unit for
+  2048-sample frames, 2.08 for 2047 and 1000 samples, the direct-DFT path;
+  worst single call 88–104 µs, ≈ 3.5 % of the block).  A non-power-of-two
+  source is expensive in total: 16 frames of 2047 samples are 17.4 M units,
+  532 calls, ≈ 1.5 s of 128-sample blocks.
 - The three "big" primitives — **HallReverb**, **ShimmerReverb**, **FMSynth** —
   dominate the budget. Any SIMD or structural work should target these first
   (see "Performance / SIMD (future)" in `CLAUDE.md`).

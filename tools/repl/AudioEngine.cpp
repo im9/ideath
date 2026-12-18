@@ -34,6 +34,40 @@ void AudioEngine::prepare(float sampleRate)
     bowed_.prepare(sampleRate);
     ping_.prepare(sampleRate);
     multiwt_.prepare(sampleRate);
+
+    // WavetableBank presets, computed here (off the audio thread) so a
+    // rebuild on the audio thread only copies them in.
+    //  Harmonic frames: aₕ = 0.5 / h^e with e from 4 (≈ sine) to 1 (saw),
+    //  alternating sign (phase π on even harmonics): Σ (−1)^(h+1) sin(hθ)/h
+    //  = θ/2 on (−π, π), so the saw's jump sits at phase 0.5 and the wrap
+    //  at phase 0 is continuous (a hard-sync reset to 0 lands on a smooth
+    //  part of the table).  Peak ≈ 0.5 × 1.852 (the saw's Gibbs peak) = 0.93.
+    //  Drawn frames: a phase-distorted sine, the first half-cycle squeezed
+    //  into the first d of the period (d 0.5 → 0.05: sine → sharp ramp),
+    //  0 at phase 0, peak 0.9.
+    for (int h = 1; h <= kBankHarmonics; ++h)
+        bankHarmPhases_[h - 1] = (h % 2 == 0) ? 3.14159265f : 0.0f;
+    for (int f = 0; f < kBankFrames; ++f)
+    {
+        const double e = 4.0 - 3.0 * f / (kBankFrames - 1);
+        for (int h = 1; h <= kBankHarmonics; ++h)
+            bankHarmAmps_[f][h - 1] = static_cast<float>(0.5 / std::pow(h, e));
+
+        const double d = 0.5 - 0.45 * f / (kBankFrames - 1);
+        for (int i = 0; i < kBankDrawnLength; ++i)
+        {
+            const double x = static_cast<double>(i) / kBankDrawnLength;
+            const double w = x < d ? x / (2.0 * d) : 0.5 + (x - d) / (2.0 * (1.0 - d));
+            bankDrawn_[f][i] = static_cast<float>(0.9 * std::sin(2.0 * 3.14159265358979 * w));
+        }
+    }
+    bank_.prepare(sampleRate);
+    bankBuiltRequest_ = params_.bankRequest;
+    startBankBuild();
+    bank_.buildAll();
+    bank_.reset(); // no fade-in from silence for the initial bank
+    tablePhase_ = tableMaster_ = tablePmPhase_ = 0.0;
+    tableBlep_.prepare(sampleRate);
     dxfm_.prepare(sampleRate);
     mfm_.prepare(sampleRate);
     chorus_.prepare(sampleRate);
@@ -147,6 +181,7 @@ void AudioEngine::applyPendingState(SharedState& shared)
         // per-sample under modulation, but the REPL keeps it as a static
         // selection per command).
         multiwt_.setShapePosition(params_.multiwtPosition);
+        multiwt_.setMipmapCrossfade(params_.multiwtXfade);
 
         // DXFMSynth: algorithm + per-op ratio/level/feedback are block-rate.
         // Feedback is applied to every op (only the algorithm's feedback op
@@ -199,6 +234,17 @@ void AudioEngine::applyPendingState(SharedState& shared)
         mfm_.setPhaseReset(params_.mfmPhaseReset);
         mfm_.setOversampling(params_.mfmOversample);
     }
+
+    // WavetableBank: a `bank` command bumps bankRequest; the build starts
+    // here (retried every block while a previous swap still fades) and
+    // runs one bounded step per block, so the old bank plays until the new
+    // one is complete and then crossfades into it.
+    if (bankBuiltRequest_ != params_.bankRequest && !bank_.isSwapping())
+    {
+        bankBuiltRequest_ = params_.bankRequest;
+        startBankBuild();
+    }
+    bank_.buildStep();
 
     if (shared.stopRequested.load(std::memory_order_acquire))
     {
@@ -466,6 +512,81 @@ void AudioEngine::advanceSequencer()
     }
 }
 
+void AudioEngine::startBankBuild()
+{
+    if (!bank_.beginBuild(kBankFrames))
+        return;
+    for (int f = 0; f < kBankFrames; ++f)
+    {
+        if (params_.bankPreset == 1)
+            bank_.setFrameSamples(f, bankDrawn_[f], kBankDrawnLength);
+        else
+            bank_.setFrameHarmonics(f, bankHarmAmps_[f], bankHarmPhases_, kBankHarmonics);
+    }
+}
+
+float AudioEngine::readTable(double phase, float increment) const
+{
+    if (params_.source == SourceType::Bank)
+        return bank_.readAt(phase, increment, params_.bankPosition);
+    return multiwt_.readAt(phase, increment, params_.multiwtPosition);
+}
+
+float AudioEngine::processTableSource(float freq)
+{
+    constexpr double kTwoPi = 6.283185307179586;
+    const double masterInc = static_cast<double>(freq) / sampleRate_;
+    const bool sync = params_.tableSyncRatio > 0.0f;
+    const double inc = sync ? masterInc * params_.tableSyncRatio : masterInc;
+
+    // Advance to this sample.
+    const double prevPhase = tablePhase_;
+    tablePhase_ += inc;
+    tableMaster_ += masterInc;
+
+    // Phase modulation: read offset β/(2π)·sin(2π·pm) cycles; its
+    // per-sample derivative β·pmInc·cos(2π·pm) adds to the read increment
+    // (which picks the mipmap, and runs negative through zero).
+    double offset = 0.0;
+    double readInc = inc;
+    const double beta = params_.tablePmIndex;
+    if (beta > 0.0)
+    {
+        const double pmInc = masterInc * params_.tablePmRatio;
+        tablePmPhase_ += pmInc;
+        tablePmPhase_ -= std::floor(tablePmPhase_);
+        const double a = kTwoPi * tablePmPhase_;
+        offset = beta / kTwoPi * std::sin(a);
+        readInc += beta * pmInc * std::cos(a);
+    }
+    const float readIncF = static_cast<float>(readInc);
+
+    // Hard sync: the master wrapped `d` samples ago (d ∈ [0, 1)); the table
+    // restarted there.  Correct the value jump and the slope jump at that
+    // instant (slopes as one-sample differences along the read direction).
+    if (sync && tableMaster_ >= 1.0)
+    {
+        tableMaster_ -= std::floor(tableMaster_);
+        const double d = std::min(tableMaster_ / masterInc, 1.0);
+        const double before = prevPhase + inc * (1.0 - d) + offset;
+        const double after = offset;
+        const float yBefore = readTable(before, readIncF);
+        const float yAfter = readTable(after, readIncF);
+        const float slopeBefore = yBefore - readTable(before - readInc, readIncF);
+        const float slopeAfter = readTable(after + readInc, readIncF) - yAfter;
+        tableBlep_.addStep(static_cast<float>(d), yAfter - yBefore);
+        tableBlep_.addRamp(static_cast<float>(d), slopeAfter - slopeBefore);
+        tablePhase_ = inc * d;
+    }
+    else
+    {
+        tableMaster_ -= std::floor(tableMaster_);
+    }
+    tablePhase_ -= std::floor(tablePhase_);
+
+    return tableBlep_.process(readTable(tablePhase_ + offset, readIncF));
+}
+
 std::pair<float, float> AudioEngine::process()
 {
     advanceSequencer();
@@ -487,6 +608,7 @@ std::pair<float, float> AudioEngine::process()
         phaser_.reset();
         delayCleared_ = true;
         }
+        bank_.advance(); // the swap crossfade runs on whatever is playing
         return { 0.0f, 0.0f };
     }
     delayCleared_ = false;
@@ -617,11 +739,11 @@ std::pair<float, float> AudioEngine::process()
             break;
 
         case SourceType::MultiShape:
-            // setFrequency is cheap (just `phaseInc_ = freq/sr` plus the
-            // mipmap-level branch in process()).  Shape position is block-rate
-            // (applyPendingState).
-            multiwt_.setFrequency(freq);
-            sample = multiwt_.process();
+        case SourceType::Bank:
+            // Both table sources are read statelessly (readAt) on the
+            // engine's own phases, so phase modulation and hard sync work
+            // the same on either.  Shape / frame position are block-rate.
+            sample = processTableSource(freq);
             break;
 
         case SourceType::DXFM:
@@ -652,6 +774,9 @@ std::pair<float, float> AudioEngine::process()
         case SourceType::None:
             break;
     }
+    // After this sample's bank reads (WavetableBank::advance contract); the
+    // swap crossfade runs whatever source is playing.
+    bank_.advance();
 
     // --- Filter (SVFilter — modulation-safe) ---
     // Filter runs before the envelope (standard subtractive: VCO → VCF → VCA).
