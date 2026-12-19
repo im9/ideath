@@ -61,12 +61,21 @@ than comparing cross-host.
 | Wavefolder::process (mix 0) ³      |           2.346 µs |        4.58 |
 | Wavefolder::process (Adaa) ³       |           5.818 µs |       11.36 |
 | Wavefolder::process (Adaa2x) ³     |          22.467 µs |       43.88 |
-| Waveshaper::process (HardClip) ⁶   |           2.049 µs |        4.00 |
-| Waveshaper::process (HardClip, Adaa) ⁶ |       2.981 µs |        5.82 |
-| Waveshaper::process (HardClip, Adaa2x) ⁶ |    17.409 µs |       34.00 |
-| Waveshaper::process (Asymmetric) ⁶ |           4.660 µs |        9.10 |
-| Waveshaper::process (Asymmetric, Adaa) ⁶ |    10.111 µs |       19.75 |
-| Waveshaper::process (Asymmetric, Adaa2x) ⁶ |  33.062 µs |       64.57 |
+| Waveshaper::process (HardClip) ⁷   |           3.472 µs |        6.78 |
+| Waveshaper::process (HardClip, Adaa) ⁷ |       4.865 µs |        9.50 |
+| Waveshaper::process (HardClip, Adaa2x) ⁷ |    20.798 µs |       40.62 |
+| Waveshaper::process (Asymmetric) ⁷ |           4.608 µs |        9.00 |
+| Waveshaper::process (Asymmetric, Adaa) ⁷ |    11.323 µs |       22.11 |
+| Waveshaper::process (Asymmetric, Adaa2x) ⁷ |  33.329 µs |       65.10 |
+| Distortion::process (defaults) ⁷   |           9.979 µs |       19.49 |
+| Distortion::process (defaults, Adaa) ⁷ |      18.053 µs |       35.26 |
+| Distortion::process (defaults, Adaa2x) ⁷ |    52.687 µs |      102.90 |
+| Distortion::process (od voicing) ⁷ |          21.424 µs |       41.84 |
+| Distortion::process (od voicing, Adaa) ⁷ |    34.082 µs |       66.57 |
+| Distortion::process (od voicing, Adaa2x) ⁷ |  65.869 µs |      128.65 |
+| Distortion::process (fuzz voicing) ⁷ |        9.746 µs |       19.04 |
+| Distortion::process (fuzz voicing, Adaa) ⁷ |  10.001 µs |       19.53 |
+| Distortion::process (fuzz voicing, Adaa2x) ⁷ | 34.926 µs |      68.21 |
 | BitCrusher::process                |           2.282 µs |        4.46 |
 | DelayLine::process                 |           2.091 µs |        4.08 |
 | TapeDelay::process ¹               |                  — |  17.5–18.2 |
@@ -446,3 +455,19 @@ than comparing cross-host.
   Object sizes (no heap; the halfband taps are shared library statics):
   Waveshaper 568 B (504 B of it the halfband histories), Crossover 100 B,
   MultibandDynamics 456 B (two Crossovers + per-band state).
+- ⁷ Measured 2026-12-19 on the same Apple M2 Max host (load average ≈ 2),
+  100 samples per case.  Waveshaper now takes bias in HardClip and a dead
+  zone: the bench sets bias 0.5 for both modes, so its HardClip rows now
+  also run the DC blocker (2.05 → 3.47 µs Off — the blocker, not a
+  regression of the clamp).  A/B against main on the same host, 512-sample
+  loops, best of 2000: unbiased HardClip 5.29 / 7.57 / 34.59 →
+  4.96 / 7.97 / 37.11 ns/sample (Off / Adaa / Adaa2x, ≤ +7 %), Asymmetric
+  bias 0.5 15.05 / 54.12 → 16.28 / 57.94 (Adaa / Adaa2x, +8 % / +7 %; Off
+  unchanged): the dead-zone and per-side branches in the antiderivative.
+  Distortion at defaults is the Asymmetric Waveshaper plus the tight pair,
+  tone and DC blocker in double (≈ 10 ns); the od voicing adds an exp2 a
+  sample for the sag gain (≈ 22 ns) and the bloom follower.  The fuzz
+  voicing's HardClip antiderivative is a polynomial, so its Adaa costs
+  about what Off does.  Object sizes: Distortion 1 256 B (the Waveshaper
+  and a second halfband pair for the dry path), Waveshaper now 576 B
+  (dead zone and DC-blocker flags), no heap.

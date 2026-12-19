@@ -2,6 +2,7 @@
 #include "NoteUtils.h"
 #include "Presets.h"
 #include <ideath/Waveshaper.h>
+#include <ideath/Distortion.h>
 #include <sstream>
 #include <vector>
 #include <iostream>
@@ -152,10 +153,19 @@ ideath REPL commands:
   crush <bits> <rate>           BitCrusher (or "crush off")
   sat <drive> [off|adaa|2x]     Saturation, optional anti-aliasing (or "sat off")
   fold <drive> [mix] [off|adaa|2x]  Wavefolder, optional anti-aliasing (or "fold off")
-  shape <hard|asym> [drive] [bias] [off|adaa|2x]
+  shape <hard|asym> [drive] [bias] [deadzone] [off|adaa|2x]
                                 Waveshaper: hard clip or asymmetric soft clip
-                                (drive 1-64, bias -1..1 = even harmonics;
-                                5 Hz DC blocker on asym). (or "shape off")
+                                (drive 1-64, bias -1..1 = per-side ceilings,
+                                even harmonics; dead zone 0-1; 5 Hz DC
+                                blocker on asym and on a biased hard clip).
+                                (or "shape off")
+  dist <od|fuzz>                Distortion preset (voiced: tight, tone, bloom,
+                                sag, starve). "dist off" to disable
+  dist <param> <value...>       drive <dB 0-36> | bias <-1..1> |
+                                tight <Hz> <dB 0-24> | tone <Hz> |
+                                bloom <0-1> [recovery_s] | sag <dB 0-12> |
+                                starve <0-1> | level <dB> | mix <0-1> |
+                                aa <off|adaa|2x>
   xover <low|mid|high|sum> [lowHz] [highHz]
                                 LR4 crossover, hear one band (sum = allpass,
                                 flat). "xover bands <2|3>", "xover off"
@@ -1839,25 +1849,150 @@ bool parseCommand(const std::string& line, SharedState& shared)
             shared.staging.shapeMode = tokens[t] == "asym" ? 1 : 0;
             ++t;
         }
-        // Then numbers in order (drive, bias); an off|adaa|2x word anywhere.
+        // Then numbers in order (drive, bias, dead zone); an off|adaa|2x
+        // word anywhere.
         int number = 0;
         for (; t < tokens.size(); ++t)
         {
             const int aa = parseAntialias(tokens[t]);
             if (aa >= 0)
                 shared.staging.shapeAntialias = aa;
-            else if (number++ == 0)
+            else if (number == 0)
+            {
                 shared.staging.shapeDrive = std::clamp(parseFloat(tokens[t], 4.0f), Waveshaper::kMinDrive,
                                                        Waveshaper::kMaxDrive);
-            else
+                ++number;
+            }
+            else if (number == 1)
+            {
                 shared.staging.shapeBias = std::clamp(parseFloat(tokens[t], 0.0f), -1.0f, 1.0f);
+                ++number;
+            }
+            else
+                shared.staging.shapeDeadZone = std::clamp(parseFloat(tokens[t], 0.0f), 0.0f, 1.0f);
         }
         shared.staging.shapeEnabled = true;
         shared.paramsReady.store(true, std::memory_order_release);
         static const char* kAaNames[] = { "off", "adaa", "2x" };
         std::cout << "Waveshaper: " << (shared.staging.shapeMode == 1 ? "asym" : "hard")
                   << " drive=" << shared.staging.shapeDrive << " bias=" << shared.staging.shapeBias
+                  << " deadzone=" << shared.staging.shapeDeadZone
                   << " aa=" << kAaNames[shared.staging.shapeAntialias] << std::endl;
+        return true;
+    }
+
+    if (cmd == "dist")
+    {
+        auto& s = shared.staging;
+        const char* usage = "Usage: dist <od|fuzz|off> | drive <dB> | bias <b> | tight <Hz> <dB> | tone <Hz> | "
+                            "bloom <0-1> [recovery_s] | sag <dB> | starve <0-1> | level <dB> | mix <0-1> | "
+                            "aa <off|adaa|2x>";
+        if (tokens.size() < 2)
+        {
+            std::cout << usage << std::endl;
+            return true;
+        }
+        const std::string& what = tokens[1];
+        auto num = [&tokens](size_t i, float fallback) {
+            return i < tokens.size() ? parseFloat(tokens[i], fallback) : fallback;
+        };
+        if (what == "off")
+        {
+            s.distEnabled = false;
+            shared.paramsReady.store(true, std::memory_order_release);
+            std::cout << "Distortion OFF" << std::endl;
+            return true;
+        }
+        if (what == "od")
+        {
+            // Initial voicing, to be confirmed by ear.  Drive 18 dB puts a
+            // −18 dBFS (alignment) level at the knee: average passages at
+            // the edge of breakup, peaks clipped.  Bias 0.25: 3 dB between
+            // the ceilings, a tube stage's mild lopsidedness.  Tight 12 dB at
+            // 200 Hz: bass and body reach the knee 12 dB later than the mids.
+            // Tone 5 kHz: where a guitar speaker's response ends.  Bloom 0.5
+            // over 100 ms, sag 3 dB: the dynamics are heard, not pumping.
+            s.distMode = 0;
+            s.distDrive = 18.0f;
+            s.distBias = 0.25f;
+            s.distTightHz = 200.0f;
+            s.distTightDb = 12.0f;
+            s.distTone = 5000.0f;
+            s.distBloom = 0.5f;
+            s.distBloomRecovery = 0.1f;
+            s.distSag = 3.0f;
+            s.distStarve = 0.0f;
+            s.distLevel = 0.0f;
+            s.distMix = 1.0f;
+            s.distAntialias = 1;
+        }
+        else if (what == "fuzz")
+        {
+            // Initial voicing, to be confirmed by ear.  Drive 30 dB: anything
+            // above −30 dBFS squares up.  Bias 0.5: 6 dB between the
+            // ceilings, a single-transistor fuzz's lopsided square.  Starve
+            // 0.2: with 30 dB of drive the tail gates below −44 dBFS, so the
+            // last of a decay sputters.  Tone 6 kHz takes the fizz off the
+            // square.  Bloom 0.3: the bias drifts with the playing.  Adaa2x:
+            // at this drive the hard clip's alias is the loudest artefact in
+            // the chain (2×: 24–26 dB less than Off; Adaa: 11–12).
+            s.distMode = 1;
+            s.distDrive = 30.0f;
+            s.distBias = 0.5f;
+            s.distTightHz = 200.0f;
+            s.distTightDb = 0.0f;
+            s.distTone = 6000.0f;
+            s.distBloom = 0.3f;
+            s.distBloomRecovery = 0.1f;
+            s.distSag = 0.0f;
+            s.distStarve = 0.2f;
+            s.distLevel = 0.0f;
+            s.distMix = 1.0f;
+            s.distAntialias = 2;
+        }
+        // Values are stored as the library clamps them, so the echo is what plays.
+        else if (what == "drive")
+            s.distDrive = std::clamp(num(2, 12.0f), 0.0f, Distortion::kMaxDriveDb);
+        else if (what == "bias")
+            s.distBias = std::clamp(num(2, 0.0f), -1.0f, 1.0f);
+        else if (what == "tight")
+        {
+            s.distTightHz = std::clamp(num(2, 200.0f), Distortion::kMinTightHz, Distortion::kMaxTightHz);
+            s.distTightDb = std::clamp(num(3, 12.0f), 0.0f, Distortion::kMaxTightDb);
+        }
+        else if (what == "tone")
+            s.distTone = std::clamp(num(2, 0.45f * kReplSampleRate), Distortion::kMinToneHz, 0.45f * kReplSampleRate);
+        else if (what == "bloom")
+        {
+            s.distBloom = std::clamp(num(2, 0.5f), 0.0f, 1.0f);
+            if (tokens.size() > 3)
+                s.distBloomRecovery = std::clamp(num(3, 0.1f), Distortion::kMinBloomRecoverySec,
+                                                 Distortion::kMaxBloomRecoverySec);
+        }
+        else if (what == "sag")
+            s.distSag = std::clamp(num(2, 3.0f), 0.0f, Distortion::kMaxSagDb);
+        else if (what == "starve")
+            s.distStarve = std::clamp(num(2, 0.0f), 0.0f, 1.0f);
+        else if (what == "level")
+            s.distLevel = std::clamp(num(2, 0.0f), -Distortion::kMaxLevelDb, Distortion::kMaxLevelDb);
+        else if (what == "mix")
+            s.distMix = std::clamp(num(2, 1.0f), 0.0f, 1.0f);
+        else if (what == "aa" && tokens.size() > 2 && parseAntialias(tokens[2]) >= 0)
+            s.distAntialias = parseAntialias(tokens[2]);
+        else
+        {
+            std::cout << usage << std::endl;
+            return true;
+        }
+        s.distEnabled = true;
+        shared.paramsReady.store(true, std::memory_order_release);
+        static const char* kAaNames[] = { "off", "adaa", "2x" };
+        std::cout << "Distortion: " << (s.distMode == 1 ? "fuzz" : "od") << " drive=" << s.distDrive
+                  << "dB bias=" << s.distBias << " tight=" << s.distTightHz << "Hz/" << s.distTightDb
+                  << "dB tone=" << s.distTone << "Hz bloom=" << s.distBloom << "/" << s.distBloomRecovery
+                  << "s sag=" << s.distSag << "dB starve=" << s.distStarve
+                  << (s.distMode == 1 ? "" : "(fuzz only)") << " level=" << s.distLevel
+                  << "dB mix=" << s.distMix << " aa=" << kAaNames[s.distAntialias] << std::endl;
         return true;
     }
 

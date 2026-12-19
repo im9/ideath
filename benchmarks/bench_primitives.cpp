@@ -43,6 +43,7 @@
 #include <ideath/Waveshaper.h>
 #include <ideath/Crossover.h>
 #include <ideath/MultibandDynamics.h>
+#include <ideath/Distortion.h>
 
 #include <cmath>
 #include <string>
@@ -601,6 +602,55 @@ TEST_CASE("Bench: Waveshaper", "[bench]")
                 float acc = 0.0f;
                 for (int i = 0; i < kBlock; ++i)
                     acc += ws.process(sineAt(i));
+                return acc;
+            };
+        }
+    }
+}
+
+TEST_CASE("Bench: Distortion", "[bench]")
+{
+    using Mode = ideath::Distortion::Mode;
+    // Defaults (the bare path), then each preset's voicing (every stage on).
+    for (auto aa : { ideath::Antialiasing::Off, ideath::Antialiasing::Adaa, ideath::Antialiasing::Adaa2x })
+    {
+        static const char* kNames[3][3] = {
+            { "Distortion::process (defaults)", "Distortion::process (defaults, Adaa)",
+              "Distortion::process (defaults, Adaa2x)" },
+            { "Distortion::process (od voicing)", "Distortion::process (od voicing, Adaa)",
+              "Distortion::process (od voicing, Adaa2x)" },
+            { "Distortion::process (fuzz voicing)", "Distortion::process (fuzz voicing, Adaa)",
+              "Distortion::process (fuzz voicing, Adaa2x)" },
+        };
+        const int a = aa == ideath::Antialiasing::Off ? 0 : aa == ideath::Antialiasing::Adaa ? 1 : 2;
+        for (int v = 0; v < 3; ++v)
+        {
+            ideath::Distortion d;
+            d.prepare(kSR);
+            d.setAntialiasing(aa);
+            if (v == 1)
+            {
+                d.setDrive(18.0f);
+                d.setBias(0.25f);
+                d.setTight(200.0f, 12.0f);
+                d.setTone(5000.0f);
+                d.setBloom(0.5f);
+                d.setSag(3.0f);
+            }
+            else if (v == 2)
+            {
+                d.setMode(Mode::Fuzz);
+                d.setDrive(30.0f);
+                d.setBias(0.5f);
+                d.setTone(6000.0f);
+                d.setBloom(0.3f);
+                d.setStarve(0.2f);
+            }
+            BENCHMARK(kNames[v][a])
+            {
+                float acc = 0.0f;
+                for (int i = 0; i < kBlock; ++i)
+                    acc += d.process(sineAt(i));
                 return acc;
             };
         }

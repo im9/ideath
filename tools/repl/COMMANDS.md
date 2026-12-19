@@ -43,6 +43,7 @@ Source (osc | wt | noise | fm | unison | pluck | modal | harmonic | bowed | ping
   → Saturation
   → Wavefolder
   → Waveshaper
+  → Distortion
   → Crossover (band solo)
   → Chorus
   → Phaser
@@ -151,7 +152,15 @@ One of each kind, by ear:
 | `crush <bits> <downsample_rate>` | BitCrusher |
 | `sat <drive> [off\|adaa\|2x]` | Saturation (tanh drive). Third word picks anti-aliasing: `off` (default, plain tanh), `adaa` (first-order ADAA, ≈ 8–12 dB less alias, half-sample delay, −11.7 dB at 20 kHz), `2x` (ADAA at 2× between halfband filters, ≈ 15–22 dB less alias, −2.2 dB at 20 kHz, 22.75-sample delay). The mode word may come in any position after the drive and stays set until changed |
 | `fold <drive> [mix] [off\|adaa\|2x]` | Wavefolder (sine-based, `fold off` to disable). An `off`/`adaa`/`2x` word anywhere after the drive picks anti-aliasing as for `sat` (`fold 3 2x` keeps the mix); dry and wet stay time-aligned at every mix |
-| `shape <hard\|asym> [drive] [bias] [off\|adaa\|2x]` | Waveshaper (`shape off` to disable). `hard` = clamp(drive·x, ±1); `asym` = soft clip whose positive and negative ceilings differ by `bias` (−1..1, 12 dB at full bias; 0 = symmetric, odd harmonics only), with a 5 Hz DC blocker. Drive 1–64. Words after the mode: first number drive, second bias; an `off`/`adaa`/`2x` word anywhere picks anti-aliasing as for `sat` (default `adaa`) |
+| `shape <hard\|asym> [drive] [bias] [deadzone] [off\|adaa\|2x]` | Waveshaper (`shape off` to disable). `hard` = clamp(drive·x) between the two ceilings; `asym` = soft clip into them. `bias` (−1..1) lowers one ceiling by up to 12 dB (0 = symmetric, odd harmonics only); a 5 Hz DC blocker runs on `asym` and on a hard clip once biased. `deadzone` (0–1, in units of drive·x, where the unbiased knee is 1): smaller signals drop out. Drive 1–64. Words after the mode: numbers in order drive, bias, dead zone; an `off`/`adaa`/`2x` word anywhere picks anti-aliasing as for `sat` (default `adaa`) |
+| `dist <od\|fuzz>` | Distortion with a voiced preset (`dist off` to disable). `od`: soft clip, drive 18 dB, bias 0.25, tight 12 dB at 200 Hz, tone 5 kHz, bloom 0.5, sag 3 dB, `adaa`. `fuzz`: hard clip, drive 30 dB, bias 0.5, starve 0.2, tone 6 kHz, bloom 0.3, `2x`. Level-compensated at bias 0: a −18 dBFS sine comes out 0 to +2.1 dB above −18 dBFS at any drive (bias and starve change that) |
+| `dist drive <0-36>` / `dist bias <-1..1>` | Drive (dB) and per-side ceilings as for `shape` |
+| `dist tight <Hz> <0-24 dB>` | Emphasis pair around the clipper: lows below the corner (20–1000 Hz) reach the knee later by the amount; flat while nothing clips |
+| `dist tone <Hz>` | First-order low-pass after the clipper, 1 kHz to 0.45·sr (the top = open) |
+| `dist bloom <0-1> [recovery_s]` | The operating point drops while the signal drives past the positive ceiling (1 ms), recovering over 0.01–1 s (default 0.1): loud notes go lopsided, then clean up |
+| `dist sag <0-12 dB>` | Supply sag: a fully clipped output lowers the drive by this much (10 ms in, 100 ms out) |
+| `dist starve <0-1>` | Fuzz only: dead zone, the decay sputters out |
+| `dist level <dB>` / `dist mix <0-1>` / `dist aa <off\|adaa\|2x>` | Output level (±24 dB), dry/wet (dry time-aligned at every anti-aliasing mode), anti-aliasing |
 | `xover <low\|mid\|high\|sum> [lowHz] [highHz]` | Linkwitz–Riley 4th-order crossover: hear one band (`sum` = all bands, an allpass: flat). Splits default 200 / 2000 Hz. `xover bands <2\|3>` (2 bands: `low`/`high` only; also turns the crossover on, soloing whatever was soloed last — `sum` at first), `xover off`. The echo shows the splits in effect (at least 20 Hz, upper raised to the lower) |
 | `delay <time_sec> <feedback>` | Delay line |
 | `tape <time_sec> <feedback> [wowDepth] [wowRate] [flutterDepth] [flutterRate] [lp] [hp] [drive]` | Tape delay |

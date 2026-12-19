@@ -41,7 +41,8 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **Compressor** | Peak envelope compressor (threshold/ratio/attack/release/makeup/knee) |
 | **MultibandDynamics** | Upward + downward compression per band of a 3-band Crossover: RMS detector, attack/release on the gain (onsets after silence are not boosted), ratio above an upper threshold, boost toward a lower threshold with a cap and a floor (silence stays silent); depth (dry = the crossover sum, phase-aligned), time scale, per-band output gain; mono and stereo-linked |
 | **Wavefolder** | sin(input * drive) wavefolder for West Coast timbre shaping; optional ADAA / ADAA at 2× anti-aliasing |
-| **Waveshaper** | Memoryless shaper family with antiderivative anti-aliasing (Off / ADAA / ADAA at 2×): HardClip (clamp(d·x, ±1)) and Asymmetric (a·tanh(u/a) with per-side ceilings, bias −1..1 → even harmonics, 5 Hz DC blocker). Drive 1–64; Off is bit-exact with the naive curve |
+| **Waveshaper** | Memoryless shaper family with antiderivative anti-aliasing (Off / ADAA / ADAA at 2×): HardClip (clamp) and Asymmetric (a·tanh(u/a)), both with per-side ceilings (bias −1..1 → even harmonics, 5 Hz DC blocker) and an optional dead zone. Drive 1–64; Off is bit-exact with the naive curve |
+| **Distortion** | Overdrive / fuzz around a Waveshaper curve: tight emphasis pair (lows clip later, flat below clipping), bloom (operating point shifts with the playing), supply sag, fuzz starve (dead zone), tone low-pass, −18 dBFS level compensation, time-aligned dry mix |
 | **Crossover** | Linkwitz–Riley 4th-order crossover, 2 or 3 bands, from TPT SVF stages (frequencies can move per block). Bands sum to an allpass (flat magnitude); the 3-band low band is phase-compensated with the upper split's allpass |
 | **FeedbackBuffer** | Long circular buffer looper (record/overdub/playback) |
 | **UnisonOscillator** | Stacked detuned oscillators with optional analog pitch drift (unison spread) |

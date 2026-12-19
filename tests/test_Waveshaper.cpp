@@ -24,7 +24,8 @@ using Mode = ideath::Waveshaper::Mode;
 // reduces to its linear part: Off 1, Adaa the two-point mean
 // |H| = cos(πf/sr), Adaa2x the same at 2·sr between the halfband filters
 // (pass-band ripple 2 × 8.6e−5 = 0.0015 dB, see test_Wavefolder.cpp).  The
-// Asymmetric DC blocker (5 Hz one-pole high-pass) adds
+// DC blocker (5 Hz one-pole high-pass; Asymmetric, and HardClip once biased)
+// adds
 // 10·log10(1 + (5/f)²) ≤ 1.1e−4 dB at f ≥ 1 kHz.  Tolerance 0.01 dB covers
 // these and the float FIR rounding.
 //
@@ -367,8 +368,9 @@ TEST_CASE("Waveshaper: HardClip output is continuous across the knees", "[wavesh
 
 TEST_CASE("Waveshaper: output bounds", "[waveshaper]")
 {
-    // Header bounds: HardClip ±1 (Off / Adaa), Asymmetric a₊ + a₋ ≤ 2
-    // (paper: high-pass of a signal in (−a₋, a₊)), Adaa2x × Σ|h| = 1.59.
+    // Header bounds: unbiased HardClip ±1 (Off / Adaa: no DC blocker);
+    // with the blocker a₊ + a₋ ≤ 2 (paper: high-pass of a signal in
+    // [−a₋, a₊]); Adaa2x × Σ|h| = 1.59.
     // Hot input (±4 uniform noise) at full drive pushes both curves to the
     // ceilings with sign alternations near the filter edges.  + 1e−6 for
     // float rounding of the stored output (≤ 1.2e−7 at |y| ≤ 2); at 2× the
@@ -385,16 +387,19 @@ TEST_CASE("Waveshaper: output bounds", "[waveshaper]")
         auto hc = make(Mode::HardClip, 64.0f, 0.0f, aa);
         for (float y : run(hc, x))
             REQUIRE(std::fabs(y) <= k * 1.0f + 1e-6f);
-        for (float bias : { 0.0f, 1.0f, -0.5f })
-        {
-            auto as = make(Mode::Asymmetric, 64.0f, bias, aa);
-            const float aSum = std::exp2(-2.0f * std::max(bias, 0.0f)) + std::exp2(-2.0f * std::max(-bias, 0.0f));
-            for (float y : run(as, x))
+        for (Mode mode : { Mode::HardClip, Mode::Asymmetric })
+            for (float bias : { 0.0f, 1.0f, -0.5f })
             {
-                REQUIRE(std::isfinite(y));
-                REQUIRE(std::fabs(y) <= k * aSum + 1e-6f);
+                if (mode == Mode::HardClip && bias == 0.0f)
+                    continue; // covered above
+                auto as = make(mode, 64.0f, bias, aa);
+                const float aSum = std::exp2(-2.0f * std::max(bias, 0.0f)) + std::exp2(-2.0f * std::max(-bias, 0.0f));
+                for (float y : run(as, x))
+                {
+                    REQUIRE(std::isfinite(y));
+                    REQUIRE(std::fabs(y) <= k * aSum + 1e-6f);
+                }
             }
-        }
     }
 }
 
@@ -446,7 +451,7 @@ TEST_CASE("Waveshaper: per-sample drive / bias modulation and long-run stability
         {
             auto ws = make(mode, 1.0f, 0.0f, aa);
             const float k = aa == Antialiasing::Adaa2x ? 1.59f : 1.0f;
-            const float bound = mode == Mode::HardClip ? k : 2.0f * k;
+            const float bound = 2.0f * k; // biased: DC blocker runs in both modes
             bool finite = true;
             float peak = 0.0f;
             for (int i = 0; i < 10 * 48000; ++i)
@@ -507,14 +512,197 @@ TEST_CASE("Waveshaper: DC blocker is the 5 Hz one-pole high-pass", "[waveshaper]
     }
 }
 
-TEST_CASE("Waveshaper: bias has no effect in HardClip", "[waveshaper]")
+TEST_CASE("Waveshaper: HardClip bias sets the ceilings", "[waveshaper]")
 {
-    const auto x = sine(3001.0, 1.2, 4000);
-    for (auto aa : { Antialiasing::Off, Antialiasing::Adaa, Antialiasing::Adaa2x })
+    // curve(): clamp(u, −a₋, a₊) with a₊ = 2^(−2·max(b, 0)), a₋ likewise
+    // for −b (header) — exact: a power of two and a min.
+    for (float bias : { 0.0f, 0.5f, 1.0f, -0.25f, -1.0f })
     {
-        auto a = make(Mode::HardClip, 9.0f, 0.0f, aa);
-        auto b = make(Mode::HardClip, 9.0f, 0.8f, aa);
-        REQUIRE(run(a, x) == run(b, x));
+        const float aPos = std::exp2(-2.0f * std::max(bias, 0.0f));
+        const float aNeg = std::exp2(-2.0f * std::max(-bias, 0.0f));
+        REQUIRE(Waveshaper::curve(Mode::HardClip, 1.0f, 64.0f, bias) == aPos);
+        REQUIRE(Waveshaper::curve(Mode::HardClip, -1.0f, 64.0f, bias) == -aNeg);
+        REQUIRE(Waveshaper::curve(Mode::HardClip, 0.1f, 1.0f, bias) == std::min(0.1f, aPos));
+    }
+    // An unbiased HardClip runs no DC blocker: Off is the bare clamp, also
+    // after the bias was set and moved back — once reset() or setMode().
+    const auto x = sine(3001.0, 1.2, 4000);
+    auto ws = make(Mode::HardClip, 9.0f, 0.7f, Antialiasing::Off);
+    run(ws, x);
+    ws.setBias(0.0f);
+    ws.reset();
+    for (float v : x)
+        REQUIRE(ws.process(v) == std::clamp(9.0f * v, -1.0f, 1.0f));
+}
+
+TEST_CASE("Waveshaper: continuity with bias and dead zone", "[waveshaper]")
+{
+    // Both curves are 1-Lipschitz in u for any ceilings and dead zone
+    // (slopes 0, 1 and tanh' ≤ 1), so d-Lipschitz in x: the bound and
+    // rounding of "HardClip output is continuous across the knees" hold
+    // unchanged.  The DC blocker is off so the curve is compared alone.  A
+    // ramp over u ∈ [−2, 2] crosses −(a₋ + w), −w, w and a₊ + w; the 1e−8
+    // step (midpoint branch) is tried across the dead-zone edge u = w.
+    const float d = 8.0f, w = 0.3f;
+    for (Mode mode : { Mode::HardClip, Mode::Asymmetric })
+        for (auto aa : { Antialiasing::Off, Antialiasing::Adaa })
+            for (float step : { 1e-4f, 1e-8f })
+            {
+                auto ws = make(mode, d, 0.6f, aa);
+                ws.setDeadZone(w);
+                ws.setDcBlocking(false);
+                const bool fine = step < 1e-7f;
+                const float start = fine ? w / d - 1000.0f * step : -2.0f / d;
+                const int n = fine ? 2000 : static_cast<int>(4.0f / d / step);
+                float xPrev = start, xPrev2 = start;
+                ws.process(start);
+                float yPrev = ws.process(start);
+                for (int i = 1; i <= n; ++i)
+                {
+                    const float x = start + static_cast<float>(i) * step;
+                    const float y = ws.process(x);
+                    const double h1 = std::fabs(static_cast<double>(xPrev) - xPrev2);
+                    const double h2 = std::fabs(static_cast<double>(x) - xPrev);
+                    const double bound = aa == Antialiasing::Off ? d * h2 : d * 0.5 * (h1 + h2);
+                    INFO("mode " << static_cast<int>(mode) << " aa " << static_cast<int>(aa) << " x " << x);
+                    REQUIRE(std::fabs(static_cast<double>(y) - yPrev) <= bound + 1.2e-7);
+                    xPrev2 = xPrev;
+                    xPrev = x;
+                    yPrev = y;
+                }
+            }
+}
+
+TEST_CASE("Waveshaper: signed zero", "[waveshaper]")
+{
+    // Off reproduces clamp / tanh at ±0 bit for bit, sign included, also
+    // inside a dead zone (u·0 keeps u's sign).
+    for (Mode mode : { Mode::HardClip, Mode::Asymmetric })
+        for (float w : { 0.0f, 0.4f })
+        {
+            REQUIRE(std::signbit(Waveshaper::curve(mode, -0.0f, 4.0f, 0.0f, w)));
+            REQUIRE(!std::signbit(Waveshaper::curve(mode, 0.0f, 4.0f, 0.0f, w)));
+        }
+    REQUIRE(std::signbit(Waveshaper::curve(Mode::HardClip, -0.05f, 4.0f, 0.0f, 0.4f)));
+}
+
+TEST_CASE("Waveshaper: HardClip DC blocker rule", "[waveshaper]")
+{
+    using ideath::detail::DcBlocker;
+    const auto x = sine(997.0, 0.9, 6000);
+    // Biased HardClip, Off: curve() then the same DcBlocker, bit for bit.
+    {
+        auto ws = make(Mode::HardClip, 6.0f, 0.5f, Antialiasing::Off);
+        DcBlocker ref;
+        ref.prepare(kSr, Waveshaper::kDcCornerHz);
+        for (float v : x)
+            REQUIRE(ws.process(v) == ref.process(Waveshaper::curve(Mode::HardClip, v, 6.0f, 0.5f)));
+    }
+    // Bias back to 0 without reset: the blocker keeps running from its
+    // state (no step) — the output stays curve() through the same blocker.
+    {
+        auto ws = make(Mode::HardClip, 6.0f, 0.5f, Antialiasing::Off);
+        DcBlocker ref;
+        ref.prepare(kSr, Waveshaper::kDcCornerHz);
+        for (size_t i = 0; i < x.size(); ++i)
+        {
+            const float b = i < 3000 ? 0.5f : 0.0f;
+            ws.setBias(b);
+            REQUIRE(ws.process(x[i]) == ref.process(Waveshaper::curve(Mode::HardClip, x[i], 6.0f, b)));
+        }
+    }
+    // A mode change (or reset) at bias 0 clears the rule: bare clamp again.
+    {
+        auto ws = make(Mode::Asymmetric, 6.0f, 0.5f, Antialiasing::Off);
+        run(ws, x);
+        ws.setBias(0.0f);
+        ws.setMode(Mode::HardClip);
+        for (float v : x)
+            REQUIRE(ws.process(v) == std::clamp(6.0f * v, -1.0f, 1.0f));
+    }
+    // setDcBlocking(false) then true: the blocker restarts from a cleared
+    // state, as a fresh biased instance's does.
+    {
+        auto ws = make(Mode::HardClip, 6.0f, 0.5f, Antialiasing::Off);
+        run(ws, x);
+        ws.setDcBlocking(false);
+        ws.setDcBlocking(true);
+        auto fresh = make(Mode::HardClip, 6.0f, 0.5f, Antialiasing::Off);
+        for (float v : x)
+            REQUIRE(ws.process(v) == fresh.process(v));
+    }
+}
+
+TEST_CASE("Waveshaper: dead zone", "[waveshaper]")
+{
+    // curve(u) = 0 for |u| ≤ w, then the curve of |u| − w (header): exact
+    // for HardClip (a subtraction and a min); odd at bias 0 (no DC).
+    for (Mode mode : { Mode::HardClip, Mode::Asymmetric })
+    {
+        REQUIRE(Waveshaper::curve(mode, 0.3f, 1.0f, 0.0f, 0.3f) == 0.0f);
+        REQUIRE(Waveshaper::curve(mode, -0.29f, 1.0f, 0.0f, 0.3f) == 0.0f);
+        const float shifted = 0.7f - 0.3f; // the float the curve computes
+        REQUIRE(Waveshaper::curve(mode, 0.7f, 1.0f, 0.0f, 0.3f) == Waveshaper::curve(mode, shifted, 1.0f, 0.0f));
+        REQUIRE(Waveshaper::curve(mode, -0.7f, 1.0f, 0.0f, 0.3f) == -Waveshaper::curve(mode, shifted, 1.0f, 0.0f));
+    }
+    // ADAA: the antiderivative stays continuous across the dead-zone edges,
+    // so a slow ramp through them gives the mean of the curve over each
+    // step.  For a linear ramp of step h the mean over a step lies between
+    // the curve's values at its ends (the curve is monotonic), so the
+    // output must too, up to the float rounding of the quotient: F is
+    // ≤ |x| + 1 in double (ε 1.1e−16 → ≤ 2.2e−16 per F) over |Δx| = h:
+    // 5e−16·2 / 1e−4 ≈ 1e−11, far below float spacing; allowance 1e−6.
+    for (Mode mode : { Mode::HardClip, Mode::Asymmetric })
+    {
+        Waveshaper ws;
+        ws.prepare(kSr);
+        ws.setMode(mode);
+        ws.setDrive(4.0f);
+        ws.setDeadZone(0.5f);
+        ws.setDcBlocking(false);
+        ws.setAntialiasing(Antialiasing::Adaa);
+        const float h = 1e-4f;
+        float xPrev = -0.5f;
+        ws.process(xPrev);
+        for (int i = 1; i <= 10000; ++i)
+        {
+            const float xv = -0.5f + h * static_cast<float>(i);
+            const float y = ws.process(xv);
+            const float c0 = Waveshaper::curve(mode, xPrev, 4.0f, 0.0f, 0.5f);
+            const float c1 = Waveshaper::curve(mode, xv, 4.0f, 0.0f, 0.5f);
+            REQUIRE(y >= std::min(c0, c1) - 1e-6f);
+            REQUIRE(y <= std::max(c0, c1) + 1e-6f);
+            xPrev = xv;
+        }
+    }
+    // Clamped to [0, 1].
+    for (Mode mode : { Mode::HardClip, Mode::Asymmetric })
+    {
+        auto a = make(mode, 4.0f, 0.0f, Antialiasing::Off);
+        auto b = make(mode, 4.0f, 0.0f, Antialiasing::Off);
+        a.setDeadZone(3.0f);
+        b.setDeadZone(1.0f);
+        auto c = make(mode, 4.0f, 0.0f, Antialiasing::Off);
+        c.setDeadZone(-1.0f);
+        auto d = make(mode, 4.0f, 0.0f, Antialiasing::Off);
+        for (float v : sine(440.0, 0.8, 1000))
+        {
+            REQUIRE(a.process(v) == b.process(v));
+            REQUIRE(c.process(v) == d.process(v));
+        }
+    }
+}
+
+TEST_CASE("Waveshaper: setDcBlocking(false) outputs the curve", "[waveshaper]")
+{
+    // Off without the blocker is curve() itself, bit for bit, biased or not.
+    const auto x = sine(997.0, 0.9, 4000);
+    for (Mode mode : { Mode::HardClip, Mode::Asymmetric })
+    {
+        auto ws = make(mode, 8.0f, 0.6f, Antialiasing::Off);
+        ws.setDcBlocking(false);
+        for (float v : x)
+            REQUIRE(ws.process(v) == Waveshaper::curve(mode, v, 8.0f, 0.6f));
     }
 }
 
@@ -524,7 +712,8 @@ TEST_CASE("Waveshaper: switching mode or anti-aliasing mid-stream", "[waveshaper
     const size_t at = 2500;
     // setMode keeps the ADAA memory and halfband histories and re-reads
     // F(x₁) on the new curve, so the output equals a HardClip instance that
-    // saw the whole input (HardClip has no DC blocker to differ by) — bit
+    // saw the whole input (unbiased HardClip has no DC blocker to differ
+    // by; the bias goes to 0 with the switch) — bit
     // for bit — once the old curve's values are out of the path: at once
     // for Adaa; for Adaa2x after the 47-tap downsampler has taken 47 new
     // 2× samples, i.e. 24 outputs (the upsampler holds input, which both
@@ -533,11 +722,14 @@ TEST_CASE("Waveshaper: switching mode or anti-aliasing mid-stream", "[waveshaper
     {
         const size_t from = at + (aa == Antialiasing::Adaa2x ? 24 : 0);
         auto sw = make(Mode::Asymmetric, 12.0f, 0.6f, aa);
-        auto ref = make(Mode::HardClip, 12.0f, 0.6f, aa);
+        auto ref = make(Mode::HardClip, 12.0f, 0.0f, aa);
         for (size_t i = 0; i < x.size(); ++i)
         {
             if (i == at)
+            {
+                sw.setBias(0.0f);
                 sw.setMode(Mode::HardClip);
+            }
             const float y = sw.process(x[i]);
             const float r = ref.process(x[i]);
             if (i >= from)
