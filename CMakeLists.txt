@@ -58,6 +58,7 @@ add_library(ideath STATIC
     src/Chorus.cpp
     src/Phaser.cpp
     src/Waveshaper.cpp
+    src/Distortion.cpp
     src/Crossover.cpp
     src/MultibandDynamics.cpp
 )
@@ -175,6 +176,7 @@ if(TN_DSP_BUILD_TESTS)
         tests/test_Chorus.cpp
         tests/test_Phaser.cpp
         tests/test_Waveshaper.cpp
+        tests/test_Distortion.cpp
         tests/test_Crossover.cpp
         tests/test_MultibandDynamics.cpp
     )

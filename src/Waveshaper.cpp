@@ -36,15 +36,39 @@ double logCosh(double u)
 // (see header for both error terms).
 constexpr double kMinStep = 1e-7;
 
+// The curve of one mode at u with ceilings a₊ / a₋ and dead zone w.
+float shape(Waveshaper::Mode mode, float u, float aPos, float aNeg, float w)
+{
+    if (u >= 0.0f)
+    {
+        const float v = u - w;
+        if (v <= 0.0f)
+            return u * 0.0f; // ±0 with u's sign, as clamp / tanh give at 0
+        return mode == Waveshaper::Mode::HardClip ? std::min(v, aPos) : aPos * std::tanh(v / aPos);
+    }
+    const float v = -u - w;
+    if (v <= 0.0f)
+        return u * 0.0f;
+    return mode == Waveshaper::Mode::HardClip ? -std::min(v, aNeg) : -aNeg * std::tanh(v / aNeg);
+}
+
+// G(u) = ∫₀ᵘ shape, in double (see header).
+double shapeIntegral(Waveshaper::Mode mode, double u, double aPos, double aNeg, double w)
+{
+    const double v = std::fabs(u) - w;
+    if (v <= 0.0)
+        return 0.0;
+    const double a = u >= 0.0 ? aPos : aNeg;
+    if (mode == Waveshaper::Mode::HardClip)
+        return v <= a ? 0.5 * v * v : a * v - 0.5 * a * a;
+    return a * a * logCosh(v / a);
+}
+
 } // namespace
 
-float Waveshaper::curve(Mode mode, float x, float drive, float bias)
+float Waveshaper::curve(Mode mode, float x, float drive, float bias, float deadZone)
 {
-    const float u = x * drive;
-    if (mode == Mode::HardClip)
-        return std::clamp(u, -1.0f, 1.0f);
-    const float a = u >= 0.0f ? ceilingFor(bias) : ceilingFor(-bias);
-    return a * std::tanh(u / a);
+    return shape(mode, x * drive, ceilingFor(bias), ceilingFor(-bias), deadZone);
 }
 
 void Waveshaper::prepare(float sampleRate)
@@ -61,6 +85,7 @@ void Waveshaper::reset()
     prevFStale_ = false;
     halfband_.reset();
     dc_.reset();
+    biasSinceReset_ = bias_ != 0.0f;
 }
 
 void Waveshaper::setMode(Mode mode)
@@ -69,6 +94,24 @@ void Waveshaper::setMode(Mode mode)
         return;
     mode_ = mode;
     prevFStale_ = true;
+    dc_.reset();
+    biasSinceReset_ = bias_ != 0.0f;
+}
+
+void Waveshaper::setDeadZone(float width)
+{
+    const float w = std::clamp(width, 0.0f, 1.0f);
+    if (w == deadZone_)
+        return;
+    deadZone_ = w;
+    prevFStale_ = true;
+}
+
+void Waveshaper::setDcBlocking(bool enabled)
+{
+    if (enabled == dcBlocking_)
+        return;
+    dcBlocking_ = enabled;
     dc_.reset();
 }
 
@@ -90,6 +133,8 @@ void Waveshaper::setBias(float bias)
     ceilPos_ = ceilingFor(b);
     ceilNeg_ = ceilingFor(-b);
     prevFStale_ = true;
+    if (b != 0.0f)
+        biasSinceReset_ = true;
 }
 
 void Waveshaper::setAntialiasing(Antialiasing mode)
@@ -117,23 +162,13 @@ float Waveshaper::latencySamples() const
 float Waveshaper::curveAt(float x) const
 {
     // Same expressions as curve(), with the ceilings cached.
-    const float u = x * drive_;
-    if (mode_ == Mode::HardClip)
-        return std::clamp(u, -1.0f, 1.0f);
-    const float a = u >= 0.0f ? ceilPos_ : ceilNeg_;
-    return a * std::tanh(u / a);
+    return shape(mode_, x * drive_, ceilPos_, ceilNeg_, deadZone_);
 }
 
 double Waveshaper::antiderivative(double x) const
 {
     const double d = static_cast<double>(drive_);
-    if (mode_ == Mode::HardClip)
-    {
-        const double u = d * x;
-        return std::fabs(u) <= 1.0 ? 0.5 * u * x : std::fabs(x) - 0.5 / d;
-    }
-    const double a = static_cast<double>(x >= 0.0 ? ceilPos_ : ceilNeg_);
-    return a * a / d * logCosh(d * x / a);
+    return shapeIntegral(mode_, d * x, ceilPos_, ceilNeg_, deadZone_) / d;
 }
 
 float Waveshaper::adaa(float x)
@@ -177,7 +212,8 @@ float Waveshaper::process(float input)
             y = curveAt(input);
             break;
     }
-    return mode_ == Mode::Asymmetric ? dc_.process(y) : y;
+    const bool block = dcBlocking_ && (mode_ == Mode::Asymmetric || biasSinceReset_);
+    return block ? dc_.process(y) : y;
 }
 
 } // namespace ideath

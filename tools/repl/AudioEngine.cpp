@@ -26,6 +26,7 @@ void AudioEngine::prepare(float sampleRate)
     shimmerReverb_.prepare(sampleRate);
     wavefolder_.prepare(sampleRate);
     waveshaper_.prepare(sampleRate);
+    distortion_.prepare(sampleRate);
     crossover_.prepare(sampleRate);
     mbd_.prepare(sampleRate);
     satAa_.prepare(sampleRate);
@@ -907,19 +908,49 @@ std::pair<float, float> AudioEngine::process()
     }
 
     // --- Waveshaper (hard clip / asymmetric soft clip) ---
-    if (params_.shapeEnabled && !shapeWasEnabled_)
-        waveshaper_.reset();
+    // The bias goes in before the mode change and the reset on enable: both
+    // decide from the bias in force whether a HardClip runs its DC blocker,
+    // so a hard clip at bias 0 is the bare clamp whatever came before.
+    const bool shapeEnabling = params_.shapeEnabled && !shapeWasEnabled_;
     shapeWasEnabled_ = params_.shapeEnabled;
     if (params_.shapeEnabled)
     {
+        waveshaper_.setDrive(params_.shapeDrive);
+        waveshaper_.setBias(params_.shapeBias);
+        waveshaper_.setDeadZone(params_.shapeDeadZone);
         waveshaper_.setMode(params_.shapeMode == 1 ? Waveshaper::Mode::Asymmetric
                                                    : Waveshaper::Mode::HardClip);
         waveshaper_.setAntialiasing(params_.shapeAntialias == 2   ? Antialiasing::Adaa2x
                                     : params_.shapeAntialias == 1 ? Antialiasing::Adaa
                                                                   : Antialiasing::Off);
-        waveshaper_.setDrive(params_.shapeDrive);
-        waveshaper_.setBias(params_.shapeBias);
+        if (shapeEnabling)
+            waveshaper_.reset();
         sample = waveshaper_.process(sample);
+    }
+
+    // --- Distortion (overdrive / fuzz) ---
+    if (params_.distEnabled && !distWasEnabled_)
+        distortion_.reset();
+    distWasEnabled_ = params_.distEnabled;
+    if (params_.distEnabled)
+    {
+        // Every setter with transcendental work (drive, bias, tight, tone,
+        // recovery, level) returns early on an unchanged value.
+        distortion_.setMode(params_.distMode == 1 ? Distortion::Mode::Fuzz : Distortion::Mode::Overdrive);
+        distortion_.setAntialiasing(params_.distAntialias == 2   ? Antialiasing::Adaa2x
+                                    : params_.distAntialias == 1 ? Antialiasing::Adaa
+                                                                 : Antialiasing::Off);
+        distortion_.setDrive(params_.distDrive);
+        distortion_.setBias(params_.distBias);
+        distortion_.setTight(params_.distTightHz, params_.distTightDb);
+        distortion_.setTone(params_.distTone);
+        distortion_.setBloom(params_.distBloom);
+        distortion_.setBloomRecovery(params_.distBloomRecovery);
+        distortion_.setSag(params_.distSag);
+        distortion_.setStarve(params_.distStarve);
+        distortion_.setLevel(params_.distLevel);
+        distortion_.setMix(params_.distMix);
+        sample = distortion_.process(sample);
     }
 
     // --- Crossover (band solo) ---

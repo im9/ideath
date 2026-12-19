@@ -138,10 +138,28 @@ struct VoiceParams
     int shapeMode = 0;      // 0 HardClip, 1 Asymmetric
     float shapeDrive = 4.0f; // +12 dB: "shape hard" alone clips a −12 dBFS source
     float shapeBias = 0.0f;
+    float shapeDeadZone = 0.0f;
     // 0 off, 1 Adaa, 2 Adaa2x.  Adaa by default: the REPL is the reference
     // engine and a hard clip is the worst aliaser in the chain (11–12 dB
     // less alias for half a sample of delay).
     int shapeAntialias = 1;
+
+    // Distortion.  The fields start at the library defaults; "dist od" and
+    // "dist fuzz" load the voiced presets (CommandParser.cpp).
+    bool distEnabled = false;
+    int distMode = 0;           // 0 Overdrive, 1 Fuzz
+    float distDrive = 12.0f;    // dB
+    float distBias = 0.0f;
+    float distTightHz = 200.0f;
+    float distTightDb = 0.0f;
+    float distTone = 0.45f * kReplSampleRate; // the top: open
+    float distBloom = 0.0f;
+    float distBloomRecovery = 0.1f;
+    float distSag = 0.0f;       // dB
+    float distStarve = 0.0f;
+    float distLevel = 0.0f;     // dB
+    float distMix = 1.0f;
+    int distAntialias = 1;      // Adaa, as shape
 
     // Crossover (band solo: audition one band of the split)
     bool xoverEnabled = false;

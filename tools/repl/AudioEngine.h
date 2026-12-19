@@ -39,6 +39,7 @@
 #include <ideath/Chorus.h>
 #include <ideath/Phaser.h>
 #include <ideath/Waveshaper.h>
+#include <ideath/Distortion.h>
 #include <ideath/Crossover.h>
 #include <ideath/MultibandDynamics.h>
 
@@ -88,6 +89,8 @@ private:
     bool foldWasEnabled_ = false;
     Waveshaper waveshaper_;
     bool shapeWasEnabled_ = false;
+    Distortion distortion_;
+    bool distWasEnabled_ = false;
     Crossover crossover_;
     bool xoverWasEnabled_ = false;
     MultibandDynamics mbd_;
