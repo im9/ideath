@@ -63,6 +63,9 @@ public:
     void setPortamento(float timeSec);
 
     // --- BitCrusher ---
+    // Heard only while engaged: bit depth below 32 or a downsample rate below
+    // the sample rate. At the defaults (32 bits, no downsampling) the voice
+    // output bypasses it bit-exactly, peaks above ±1 included.
     void setBitDepth(int bits);
     void setDownsampleRate(float rateHz);
 

@@ -58,17 +58,16 @@ using namespace ideath;
 //
 //   When Voice's chain order is correct (Osc → Filter → Env, matching
 //   the offline reference) the two paths execute bit-for-bit identical
-//   ops on identical state; the only measurable difference is Voice's
-//   default BitCrusher at 32-bit, which introduces ≤ 6e−8 per-sample
-//   quantisation noise.  Accumulated over 4096 samples the RMS diff
-//   stays at ≈ 6e−8 ≪ 0.01.
+//   ops on identical state; Voice's BitCrusher is bypassed at its
+//   defaults (32 bits, no downsampling), so the RMS diff is exactly 0
+//   (test_Voice checks the bypass sample by sample).
 //
 //   When the chain order is wrong (old Voice: Env → Filter) the
 //   resonant LP (Q=4) sees an envelope-shaped input on attack, so its
 //   frequency response and phase evolution diverge from the reference.
 //   Empirically that regression gives RMS diff ≈ 0.1.  Threshold 0.01
-//   therefore sits 10× below the "wrong" level and 10^5 above the
-//   "right" noise floor — a comfortable separation.
+//   therefore sits 10× below the "wrong" level, far above the "right"
+//   level of exactly 0 — a comfortable separation.
 
 // Shared envelope-follower click detector.
 // Returns the max envelope delta found around note-on transitions.
@@ -123,11 +122,11 @@ TEST_CASE("Voice signal chain order matches REPL reference", "[seqclick][voice]"
     // chain (Osc → SVFilter → Envelope) with the same Q→resonance
     // mapping Voice uses internally.  If Voice's order is wrong, the two
     // outputs diverge wildly; if it's correct, they track bit-exactly
-    // modulo BitCrusher 32-bit quantisation.
+    // (Voice's BitCrusher is bypassed at its defaults).
     //
     // See header comment (C) for the threshold 0.01 derivation: 10×
-    // below the observed wrong-order divergence of ≈ 0.1 and 10^5 above
-    // the correct-order BitCrusher-quantisation noise floor of ≈ 6e−8.
+    // below the observed wrong-order divergence of ≈ 0.1; the
+    // correct-order diff is exactly 0.
     constexpr float kSR = 44100.0f;
     constexpr int kN   = 4096;
 

@@ -76,7 +76,7 @@ than comparing cross-host.
 | Distortion::process (fuzz voicing) ⁷ |        9.746 µs |       19.04 |
 | Distortion::process (fuzz voicing, Adaa) ⁷ |  10.001 µs |       19.53 |
 | Distortion::process (fuzz voicing, Adaa2x) ⁷ | 34.926 µs |      68.21 |
-| BitCrusher::process                |           2.282 µs |        4.46 |
+| BitCrusher::process ⁸              |           2.066 µs |        4.03 |
 | DelayLine::process                 |           2.091 µs |        4.08 |
 | TapeDelay::process ¹               |                  — |  17.5–18.2 |
 | TapeDelay::processStereo (ping-pong, diffusion) ² | 30.313 µs |  59.20 |
@@ -123,8 +123,8 @@ than comparing cross-host.
 | MatrixSynth6::process (mixed kinds) |         84.2 µs   |      164.48 |
 | MatrixSynth6::process (mixed kinds, 2x oversampling) | 165.5 µs |   323.14 |
 | MatrixSynth6::process (mixed, restage all + noteOn per block) | 83.1 µs | 162.22 |
-| Voice::process                     |           4.694 µs |        9.17 |
-| Voice::process (LP filter, Q=4)    |           6.315 µs |       12.33 |
+| Voice::process ⁹                   |           5.559 µs |       10.86 |
+| Voice::process (LP filter, Q=4) ⁹  |           6.650 µs |       12.99 |
 | Osc → SVFilter → ADSR → Sat → Rvb  |          21.277 µs |       41.56 |
 | Chorus::process (3 voices)         |          11.680 µs |       22.81 |
 | Chorus::process (8 voices)         |          21.641 µs |       42.27 |
@@ -471,3 +471,22 @@ than comparing cross-host.
   about what Off does.  Object sizes: Distortion 1 256 B (the Waveshaper
   and a second halfband pair for the dry path), Waveshaper now 576 B
   (dead zone and DC-blocker flags), no heap.
+- ⁸ Measured 2026-12-20 on the same Apple M2 Max host, 100 samples per
+  case, mean of three runs (2.051 / 2.132 / 2.014 µs).  BitCrusher now
+  quantizes mid-tread (round(x·2^(B−1)) scaled back by a power of two,
+  then a clamp) instead of the offset floor/divide.  The bench case
+  downsamples by 4, so it mostly times the hold; A/B against main with a
+  standalone loop (8 bits, best of 15 × 4 M samples, same build flags):
+  this branch 5.753 vs main 5.747 ns/sample with no downsampling, this
+  branch 3.892 vs main 3.888 at ÷4 —
+  the quantizer costs the same as before; the row moved by host spread.
+- ⁹ Measured 2026-12-20 on the same Apple M2 Max host, 100 samples per
+  case, mean of three runs (5.351 / 5.717 / 5.610 µs; LP 6.868 / 6.111 /
+  6.971 µs).  Voice now uses its BitCrusher's output only while it is
+  engaged (bits < 32 or downsampling); the crusher still runs every
+  sample.  The rise over the old rows is host drift, not this change: an
+  A/B against main with a standalone loop (48 kHz, sustained 220 Hz note,
+  best of 25 × 2 M samples, same build flags, two alternating runs) gave
+  this branch 10.29 / 10.35 vs main 12.81 / 13.08 ns/sample at the
+  defaults, and this branch 12.94 / 12.58 vs main 12.92 / 13.25 with the
+  LP filter (Q = 4).

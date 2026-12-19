@@ -191,8 +191,14 @@ float Voice::process()
     float envVal = env_.process();
     sample *= envVal * velocity_;
 
-    // BitCrusher (passthrough if default settings)
-    sample = crush_.process(sample);
+    // BitCrusher, heard only while engaged (bit depth < 32 or downsampling),
+    // as the REPL runs it only while `crush` is on: at its defaults the
+    // chain stays bit-exact and resonant peaks above ±1 are not clamped.
+    // It processes either way, so engaging it mid-note holds the previous
+    // sample (bypassed, its increment is 1 and it re-takes every sample).
+    const float crushed = crush_.process(sample);
+    if (crush_.isEngaged())
+        sample = crushed;
 
     return sample;
 }

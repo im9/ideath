@@ -1,6 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/Voice.h>
+#include <ideath/Oscillator.h>
+#include <ideath/Envelope.h>
+#include <ideath/SVFilter.h>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -15,7 +19,9 @@ static constexpr float kSampleRate = 44100.0f;
 //     sample = source(freq)          (Oscillator / Wavetable / Noise)
 //     sample = filter(sample)        (if filterType != Off)
 //     sample *= env · velocity       (VCA)
-//     sample = bitCrusher(sample)    (passthrough at default settings)
+//     sample = bitCrusher(sample)    (only while engaged: bits < 32 or
+//                                     downsampling; bypassed bit-exactly at
+//                                     the defaults)
 //
 // Sources (all produce |sample| ≤ 1):
 //   - Oscillator saw: 2·phase − 1 with polyBLEP correction.  Band-limited
@@ -432,35 +438,185 @@ TEST_CASE("Voice: extreme parameter combination stays finite", "[voice]")
 {
     // CLAUDE.md: "test pairs or triples of extreme parameters together".
     // Combine high-Q resonant filter × saw (harmonic-rich source) × LFO
-    // pitch modulation × BitCrusher × full velocity.  q = 8 maps to
-    // res ≈ 0.821 → Q_svf ≈ 2.79, so SVFilter steady-state peak is
-    // ~2.79 on a tone at resonance, with transients up to ~2× that
-    // under LFO + BitCrusher jitter.  We allow ±10 as a finite-signal
-    // sanity bound (no runaway, no NaN).  The primitive contract does
-    // not clamp output — the plugin layer places a PeakLimiter
-    // downstream.  Bound survives both Biquad (Q_biquad = 8) and
-    // SVFilter topologies.
-    ideath::Voice v;
-    v.prepare(kSampleRate);
-    v.setAttack(0.001f);
-    v.setDecay(0.1f);
-    v.setSustain(1.0f);
-    v.setRelease(0.1f);
-    v.setFilter(ideath::Voice::FilterType::Lowpass, 440.0f, 8.0f); // cutoff = fundamental
-    v.setLfoRate(4.0f);
-    v.setLfoPitchDepth(2.0f); // ±2 semitones
-    v.setBitDepth(6);
-    v.noteOn(440.0f, 1.0f);
-
-    constexpr int N = 44100; // 1 s
-    bool allFinite = true;
-    bool allBounded = true;
-    for (int i = 0; i < N; ++i)
+    // pitch modulation × full velocity, once with the BitCrusher bypassed
+    // and once engaged at 6 bits.  q = 8 maps to res ≈ 0.821 → Q_svf ≈
+    // 2.79, so SVFilter steady-state peak is ~2.79 on a tone at resonance,
+    // with transients up to ~2× that under LFO pitch modulation.
+    //   Bypassed: Voice does not clamp (the plugin layer places a
+    //   PeakLimiter downstream); ±10 is the finite-signal sanity bound
+    //   that catches a runaway filter.  Bound survives both Biquad
+    //   (Q_biquad = 8) and SVFilter topologies.
+    //   Engaged: the crusher clamps to its 6-bit range [−1, 31/32]
+    //   (half = 32), which would hide a runaway, hence the bypassed run;
+    //   here the check is that the clamp holds and nothing is NaN.
+    for (const int bits : { 32, 6 })
     {
-        const float s = v.process();
-        if (!std::isfinite(s)) { allFinite = false; break; }
-        if (s < -10.0f || s > 10.0f) { allBounded = false; break; }
+        ideath::Voice v;
+        v.prepare(kSampleRate);
+        v.setAttack(0.001f);
+        v.setDecay(0.1f);
+        v.setSustain(1.0f);
+        v.setRelease(0.1f);
+        v.setFilter(ideath::Voice::FilterType::Lowpass, 440.0f, 8.0f); // cutoff = fundamental
+        v.setLfoRate(4.0f);
+        v.setLfoPitchDepth(2.0f); // ±2 semitones
+        v.setBitDepth(bits);
+        v.noteOn(440.0f, 1.0f);
+
+        const float lo = bits == 32 ? -10.0f : -1.0f;
+        const float hi = bits == 32 ?  10.0f : 31.0f / 32.0f;
+        constexpr int N = 44100; // 1 s
+        bool allFinite = true;
+        bool allBounded = true;
+        for (int i = 0; i < N; ++i)
+        {
+            const float s = v.process();
+            if (!std::isfinite(s)) { allFinite = false; break; }
+            if (s < lo || s > hi) { allBounded = false; break; }
+        }
+        INFO("bits = " << bits);
+        REQUIRE(allFinite);
+        REQUIRE(allBounded);
     }
-    REQUIRE(allFinite);
-    REQUIRE(allBounded);
+}
+
+// ---------------------------------------------------------------------------
+// BitCrusher gating: bypassed at its defaults, engaged otherwise
+// ---------------------------------------------------------------------------
+//
+// Voice runs its BitCrusher only while it is engaged (bit depth < 32 or a
+// downsample rate below the sample rate), as the REPL runs it only while
+// `crush` is on. At the defaults the chain is Osc → SVFilter → Env, the
+// same float operations as the offline chain below, so the outputs match
+// bit for bit — including resonant peaks above ±1, which the crusher's
+// [−1, 1] clamp would cut. The crusher keeps processing while bypassed
+// (with downsample increment 1 it re-takes every sample), so when it is
+// engaged mid-note its hold starts from the previous sample, not from 0 or
+// a stale value.
+
+namespace {
+
+void setUpResonantVoice(ideath::Voice& v)
+{
+    v.prepare(kSampleRate);
+    v.setSource(ideath::Voice::Source::Oscillator);
+    v.setOscWaveform(1.0f);
+    v.setAttack(0.005f);
+    v.setDecay(0.05f);
+    v.setSustain(0.5f);
+    v.setRelease(0.1f);
+    v.setFilter(ideath::Voice::FilterType::Lowpass, 1000.0f, 4.0f);
+}
+
+} // namespace
+
+TEST_CASE("Voice: default BitCrusher is bypassed (bit-exact, peaks above 1 kept)", "[voice]")
+{
+    // Offline chain with the same parameters and the Q → resonance mapping
+    // of Voice::setFilter (header). q = 4 → res ≈ 0.741, Q_svf = 1/(2 − 2·res)
+    // ≈ 1.93: the saw's 220 Hz edges ring through the 1 kHz low-pass above 1,
+    // so the run must contain |sample| > 1 for the clamp to be tested at all.
+    ideath::Voice v;
+    setUpResonantVoice(v);
+
+    ideath::Oscillator osc;
+    osc.prepare(kSampleRate);
+    osc.setFrequency(220.0f);
+    ideath::AdsrEnvelope env;
+    env.prepare(kSampleRate);
+    env.setAttack(0.005f);
+    env.setDecay(0.05f);
+    env.setSustain(0.5f);
+    env.setRelease(0.1f);
+    ideath::SVFilter filter;
+    filter.prepare(kSampleRate);
+    filter.setCutoff(1000.0f);
+    filter.setResonance((1.0f - (0.707f / 4.0f)) * 0.9f);
+    filter.setMode(ideath::SVFilter::Mode::Lowpass);
+
+    v.noteOn(220.0f, 1.0f);
+    env.noteOn();
+
+    float peak = 0.0f;
+    for (int i = 0; i < 4096; ++i)
+    {
+        const float ref = filter.process(osc.process(1.0f)) * env.process();
+        const float out = v.process();
+        INFO("sample " << i);
+        REQUIRE(out == ref);
+        peak = std::max(peak, std::fabs(ref));
+    }
+    REQUIRE(peak > 1.0f);
+}
+
+TEST_CASE("Voice: BitCrusher engages below 32 bits and bypasses again at 32", "[voice]")
+{
+    // At 4 bits (half = 8) every output is k/8 with k ∈ [−8, 7] (BitCrusher
+    // header), so out·8 is an integer in that range — exact, since scaling
+    // by 8 is exact. Back at 32 bits (downsample still off) the crusher is
+    // bypassed, and the voice must match bit for bit a twin that never
+    // left the defaults: the crusher feeds nothing back into the chain.
+    ideath::Voice v;
+    ideath::Voice twin;
+    setUpResonantVoice(v);
+    setUpResonantVoice(twin);
+    v.setBitDepth(4);
+    v.noteOn(220.0f, 1.0f);
+    twin.noteOn(220.0f, 1.0f);
+
+    for (int i = 0; i < 2048; ++i)
+    {
+        const float out = v.process();
+        twin.process();
+        const float k = out * 8.0f;
+        INFO("sample " << i << ", out = " << out);
+        REQUIRE(k == std::round(k));
+        REQUIRE(k >= -8.0f);
+        REQUIRE(k <= 7.0f);
+    }
+
+    v.setBitDepth(32);
+    for (int i = 0; i < 2048; ++i)
+    {
+        INFO("sample " << i);
+        REQUIRE(v.process() == twin.process());
+    }
+}
+
+TEST_CASE("Voice: engaging the downsampler mid-note holds the previous sample", "[voice]")
+{
+    // While bypassed the crusher runs with increment 1 and re-takes every
+    // sample at 32 bits, so its hold is the previous bypassed output
+    // (exact for |x| ≥ 2^−8, where x·2^31 is already an integer; the
+    // REQUIRE below checks that case) and its phase is 0. Engaging at
+    // rate sr/10 (increment 0.1f) the next call adds 0.1 < 1: no new
+    // sample, the output is the hold. The following 8 calls bring the
+    // phase to at most 9·0.1f plus 9 roundings of ≤ 2^−24 each < 1, so
+    // they hold too. A crusher left idle while bypassed would output its
+    // reset value 0 (or a stale hold) here instead.
+    ideath::Voice v;
+    ideath::Voice twin;
+    setUpResonantVoice(v);
+    setUpResonantVoice(twin);
+    v.noteOn(220.0f, 1.0f);
+    twin.noteOn(220.0f, 1.0f);
+
+    constexpr int kEngageAt = 1000;
+    float previous = 0.0f;
+    for (int i = 0; i < kEngageAt; ++i)
+    {
+        previous = twin.process();
+        REQUIRE(v.process() == previous);
+    }
+    // The hold equals the bypassed output only inside the crusher's range:
+    // at or above 1 its clamp would store ±1 (or 1 − 2^−31 rounding to 1).
+    REQUIRE(std::fabs(previous) >= 1.0f / 256.0f);
+    REQUIRE(std::fabs(previous) < 1.0f);
+
+    v.setDownsampleRate(kSampleRate / 10.0f);
+    for (int i = 0; i < 9; ++i)
+    {
+        INFO("sample " << kEngageAt + i);
+        REQUIRE(v.process() == previous);
+    }
 }

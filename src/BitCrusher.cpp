@@ -7,6 +7,9 @@ namespace ideath {
 void BitCrusher::prepare(float sampleRate)
 {
     sampleRate_ = sampleRate;
+    // The downsample rate is a frequency: re-derive the increment for the
+    // new sample rate (a rate at or above it means no downsampling).
+    setDownsampleRate(downsampleRateHz_);
     reset();
 }
 
@@ -19,12 +22,16 @@ void BitCrusher::reset()
 void BitCrusher::setBitDepth(int bits)
 {
     bits = std::clamp(bits, 1, 32);
-    bitDepth_ = bits;
-    quantLevels_ = std::pow(2.0f, static_cast<float>(bits));
+    // half = 2^(bits - 1) and its reciprocal are powers of two, exact in float.
+    half_ = std::ldexp(1.0f, bits - 1);
+    invHalf_ = std::ldexp(1.0f, 1 - bits);
+    // Top level (half - 1) / half; above 25 bits it is not a float and rounds to 1.
+    ceiling_ = (half_ - 1.0f) * invHalf_;
 }
 
 void BitCrusher::setDownsampleRate(float rateHz)
 {
+    downsampleRateHz_ = rateHz;
     rateHz = std::clamp(rateHz, 1.0f, sampleRate_);
     downsampleInc_ = rateHz / sampleRate_;
 }
@@ -37,12 +44,10 @@ float BitCrusher::process(float input)
     {
         downsamplePhase_ -= std::floor(downsamplePhase_);
 
-        // Bit depth reduction: quantize to 2^bits levels
-        // Map [-1,1] → [0,1] → quantize → map back
-        float normalized = (input + 1.0f) * 0.5f;  // [0, 1]
-        float steps = quantLevels_ - 1.0f;
-        normalized = std::floor(normalized * steps + 0.5f) / steps;
-        holdSample_ = normalized * 2.0f - 1.0f;
+        // Bit depth reduction: mid-tread quantizer on the 2^bits levels
+        // k / half, k = -half ... half - 1 (0 is a level). Scaling by a power
+        // of two is exact, so the result is exactly k / half.
+        holdSample_ = std::clamp(std::round(input * half_) * invHalf_, -1.0f, ceiling_);
     }
 
     return holdSample_;

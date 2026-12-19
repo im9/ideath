@@ -22,12 +22,12 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **MultiShapeWavetable** | General-purpose multi-shape band-limited wavetable engine. 10 shapes × 9 mipmap levels × 2048-sample tables, continuous morph between shapes, alias-free from ~10 Hz to Nyquist. Stateless `readAt` (any phase, reverse / through-zero PM), optional crossfade between mipmap levels |
 | **WavetableBank** | Band-limited bank of up to 64 single-cycle frames (from samples of any length 2–2048, or harmonic amplitudes + phases), frame crossfade, stateless `readAt`, 10 octave mipmaps with level crossfade, int16 storage; rebuilt on the audio thread in bounded steps while the old bank plays, then crossfaded |
 | **PolyBlep** | 2-point polyBLEP / polyBLAMP corrector for steps and slope changes between samples (hard-sync resets of `readAt` sources), one sample of latency |
-| **BitCrusher** | Bit depth reduction + sample rate reduction (lo-fi digital) |
+| **BitCrusher** | Bit depth reduction + sample rate reduction (lo-fi digital); mid-tread quantizer — 2^bits two's-complement levels k/2^(bits−1) in [−1, 1 − 2^−(bits−1)], top level 1 above 25 bits, over-range input clipped to the end levels, silence stays exactly 0, 1 bit gives −1 and 0 |
 | **DelayLine** | Circular buffer delay with linear interpolation, feedback, dry/wet mix |
 | **TapeDelay** | Tape-style delay with wow/flutter, feedback tone shaping, saturation or clean repeats, in-loop diffusion, stereo (offset / ping-pong) |
 | **LFO** | Low-frequency oscillator (sine/tri/square/saw/S&H, uni/bipolar, one-shot, Shape/Curve/Quantize morph) |
 | **Portamento** | Exponential pitch/value glide |
-| **Voice** | Single synth voice (source + ADSR + filter + LFO + effects chain) |
+| **Voice** | Single synth voice (source + ADSR + filter + LFO + effects chain); BitCrusher bypassed until engaged (bits < 32 or downsampling) |
 | **Polyphony** | Multi-voice manager (pool allocation, voice stealing, mixing) |
 | **FMSynth** | Chiptune 4-operator FM synthesizer (8 algorithms, per-op ADSR/feedback, YM2612 / Sega Mega Drive spec) |
 | **DXFMSynth** | DX7-style 6-operator FM synth (32 algorithms from dexed/msfa table, per-op ratio/detune/level/ADSR/feedback/velocity/LFO sensitivities, global LFO with PMS/AMS routing). Not DX7-patch-compatible — uses ADSR envelopes and continuous-ratio parameters instead of DX7's quantized/rate-scaled originals |
