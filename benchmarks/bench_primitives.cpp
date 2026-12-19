@@ -40,6 +40,9 @@
 #include <ideath/PolyBlep.h>
 #include <ideath/Chorus.h>
 #include <ideath/Phaser.h>
+#include <ideath/Waveshaper.h>
+#include <ideath/Crossover.h>
+#include <ideath/MultibandDynamics.h>
 
 #include <cmath>
 #include <string>
@@ -570,6 +573,105 @@ TEST_CASE("Bench: Wavefolder", "[bench]")
             return acc;
         };
     }
+}
+
+TEST_CASE("Bench: Waveshaper", "[bench]")
+{
+    using Mode = ideath::Waveshaper::Mode;
+    static const char* kNames[2][3] = {
+        { "Waveshaper::process (HardClip)", "Waveshaper::process (HardClip, Adaa)",
+          "Waveshaper::process (HardClip, Adaa2x)" },
+        { "Waveshaper::process (Asymmetric)", "Waveshaper::process (Asymmetric, Adaa)",
+          "Waveshaper::process (Asymmetric, Adaa2x)" },
+    };
+    for (Mode mode : { Mode::HardClip, Mode::Asymmetric })
+    {
+        int k = 0;
+        for (auto aa : { ideath::Antialiasing::Off, ideath::Antialiasing::Adaa,
+                         ideath::Antialiasing::Adaa2x })
+        {
+            ideath::Waveshaper ws;
+            ws.prepare(kSR);
+            ws.setMode(mode);
+            ws.setDrive(8.0f);
+            ws.setBias(0.5f);
+            ws.setAntialiasing(aa);
+            BENCHMARK(kNames[mode == Mode::Asymmetric][k++])
+            {
+                float acc = 0.0f;
+                for (int i = 0; i < kBlock; ++i)
+                    acc += ws.process(sineAt(i));
+                return acc;
+            };
+        }
+    }
+}
+
+TEST_CASE("Bench: Crossover", "[bench]")
+{
+    for (int bands : { 2, 3 })
+    {
+        ideath::Crossover xo;
+        xo.prepare(kSR);
+        xo.setBandCount(bands);
+        xo.setFrequencies(200.0f, 2000.0f);
+        BENCHMARK(bands == 2 ? "Crossover::process (2 bands)" : "Crossover::process (3 bands)")
+        {
+            float acc = 0.0f;
+            for (int i = 0; i < kBlock; ++i)
+            {
+                const auto b = xo.process(sineAt(i));
+                acc += b.low + b.mid + b.high;
+            }
+            return acc;
+        };
+    }
+
+    // Host moving both splits once per block (two tan() per block).
+    ideath::Crossover mod;
+    mod.prepare(kSR);
+    int block = 0;
+    BENCHMARK("Crossover::process (3 bands, splits moved per block)")
+    {
+        mod.setFrequencies(200.0f + static_cast<float>(block % 64), 2000.0f + static_cast<float>(block % 64));
+        ++block;
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+        {
+            const auto b = mod.process(sineAt(i));
+            acc += b.low + b.mid + b.high;
+        }
+        return acc;
+    };
+}
+
+TEST_CASE("Bench: MultibandDynamics", "[bench]")
+{
+    ideath::MultibandDynamics mono;
+    mono.prepare(kSR);
+    mono.setDepth(0.8f);
+    BENCHMARK("MultibandDynamics::process (mono)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+            acc += mono.process(0.5f * sineAt(i));
+        return acc;
+    };
+
+    ideath::MultibandDynamics st;
+    st.prepare(kSR);
+    st.setDepth(0.8f);
+    BENCHMARK("MultibandDynamics::process (stereo linked)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+        {
+            float l = 0.5f * sineAt(i), r = 0.3f * sineAt(i, 660.0f);
+            st.process(l, r);
+            acc += l + r;
+        }
+        return acc;
+    };
 }
 
 TEST_CASE("Bench: Compressor", "[bench]")

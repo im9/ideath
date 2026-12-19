@@ -38,9 +38,12 @@ Source (osc | wt | noise | fm | unison | pluck | modal | harmonic | bowed | ping
   → Filter
   → AdsrEnvelope
   → Compressor
+  → MultibandDynamics
   → BitCrusher
   → Saturation
   → Wavefolder
+  → Waveshaper
+  → Crossover (band solo)
   → Chorus
   → Phaser
   → DelayLine
@@ -148,6 +151,8 @@ One of each kind, by ear:
 | `crush <bits> <downsample_rate>` | BitCrusher |
 | `sat <drive> [off\|adaa\|2x]` | Saturation (tanh drive). Third word picks anti-aliasing: `off` (default, plain tanh), `adaa` (first-order ADAA, ≈ 8–12 dB less alias, half-sample delay, −11.7 dB at 20 kHz), `2x` (ADAA at 2× between halfband filters, ≈ 15–22 dB less alias, −2.2 dB at 20 kHz, 22.75-sample delay). The mode word may come in any position after the drive and stays set until changed |
 | `fold <drive> [mix] [off\|adaa\|2x]` | Wavefolder (sine-based, `fold off` to disable). An `off`/`adaa`/`2x` word anywhere after the drive picks anti-aliasing as for `sat` (`fold 3 2x` keeps the mix); dry and wet stay time-aligned at every mix |
+| `shape <hard\|asym> [drive] [bias] [off\|adaa\|2x]` | Waveshaper (`shape off` to disable). `hard` = clamp(drive·x, ±1); `asym` = soft clip whose positive and negative ceilings differ by `bias` (−1..1, 12 dB at full bias; 0 = symmetric, odd harmonics only), with a 5 Hz DC blocker. Drive 1–64. Words after the mode: first number drive, second bias; an `off`/`adaa`/`2x` word anywhere picks anti-aliasing as for `sat` (default `adaa`) |
+| `xover <low\|mid\|high\|sum> [lowHz] [highHz]` | Linkwitz–Riley 4th-order crossover: hear one band (`sum` = all bands, an allpass: flat). Splits default 200 / 2000 Hz. `xover bands <2\|3>` (2 bands: `low`/`high` only; also turns the crossover on, soloing whatever was soloed last — `sum` at first), `xover off`. The echo shows the splits in effect (at least 20 Hz, upper raised to the lower) |
 | `delay <time_sec> <feedback>` | Delay line |
 | `tape <time_sec> <feedback> [wowDepth] [wowRate] [flutterDepth] [flutterRate] [lp] [hp] [drive]` | Tape delay |
 | `tape stereo <mono\|offset\|pingpong> [offset_sec]` | Stereo repeats. `offset`: right side read later (0–0.05 s, default 0.012). `pingpong`: echoes alternate L, R, L. Wow/flutter run in quadrature on the right |
@@ -168,6 +173,14 @@ One of each kind, by ear:
 | `loop mix <0-1>` | Looper dry/wet mix |
 | `comp <thresh_dB> <ratio> [attack] [release] [makeup_dB]` | Compressor |
 | `comp off` | Disable compressor |
+| `mbd <on\|off>` | Multiband dynamics: 3-band LR4 split, per band an RMS detector and attack/release on the gain, downward compression above an upper threshold and upward compression below a lower one. Any `mbd` setting turns it on |
+| `mbd depth <0-1>` | Wet/dry. Dry is the crossover's band sum (same phase as the bands, so any depth mixes without the two notches the raw input would leave next to the splits); depth 0 is that sum exactly |
+| `mbd time <0.1-10>` | Multiplies every band's RMS window (10 ms), attack and release (scaled attack / release stay ≥ 0.1 ms / 1 ms) |
+| `mbd xover <lowHz> <highHz>` | Split frequencies (default 200 / 2000) |
+| `mbd <low\|mid\|high\|all> down <thresh_dB> [ratio]` | Downward compression above the threshold (default −12 dBFS, 4:1). Thresholds −120…0 dBFS, ratios ≥ 1 |
+| `mbd <low\|mid\|high\|all> up <thresh_dB> [ratio] [cap_dB] [floor_dB]` | Upward compression below the threshold (default −40 dBFS, 4:1), boost at most `cap` (default 21.4 dB) and withdrawn 1 dB per dB toward the floor (default −90 dBFS); nothing at or under the floor is boosted. A lower threshold above the upper one acts as the upper one, a floor above the lower threshold as the lower threshold; cap 0–60 dB, floor −150…0 dBFS. The echo shows the values in effect |
+| `mbd <low\|mid\|high\|all> ar <attack_s> <release_s>` | Gain ballistics: attack while the gain falls (more cut / less boost), release while it rises (default 0.01 / 0.1) |
+| `mbd <low\|mid\|high\|all> gain <dB>` | Band output gain (processed part), ±40 dB |
 | `reverb <room\|hall\|shimmer> [size] [damp] [mix]` | Reverb effect |
 | `reverb hall <size> <damp> <mix> <predelay> <moddepth> [modrate]` | Hall with extra params. Size → T60 = 0.5 s · 60^size |
 | `reverb shimmer <size> <damp> <mix> <shimmer_amount>` | Shimmer with extra params (same size → T60 map as hall) |

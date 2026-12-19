@@ -57,6 +57,9 @@ add_library(ideath STATIC
     src/AllpassFilter.cpp
     src/Chorus.cpp
     src/Phaser.cpp
+    src/Waveshaper.cpp
+    src/Crossover.cpp
+    src/MultibandDynamics.cpp
 )
 
 add_library(ideath::ideath ALIAS ideath)
@@ -171,6 +174,9 @@ if(TN_DSP_BUILD_TESTS)
         tests/test_AllpassFilter.cpp
         tests/test_Chorus.cpp
         tests/test_Phaser.cpp
+        tests/test_Waveshaper.cpp
+        tests/test_Crossover.cpp
+        tests/test_MultibandDynamics.cpp
     )
 
     target_link_libraries(ideath_tests PRIVATE ideath Catch2::Catch2WithMain)

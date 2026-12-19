@@ -38,6 +38,9 @@
 #include <ideath/MatrixSynth.h>
 #include <ideath/Chorus.h>
 #include <ideath/Phaser.h>
+#include <ideath/Waveshaper.h>
+#include <ideath/Crossover.h>
+#include <ideath/MultibandDynamics.h>
 
 namespace ideath { namespace repl {
 
@@ -83,6 +86,12 @@ private:
     Saturation::AntialiasedTanh satAa_;
     bool satWasEnabled_ = false;  // edge detect: reset AA state on enable
     bool foldWasEnabled_ = false;
+    Waveshaper waveshaper_;
+    bool shapeWasEnabled_ = false;
+    Crossover crossover_;
+    bool xoverWasEnabled_ = false;
+    MultibandDynamics mbd_;
+    bool mbdWasEnabled_ = false;
     UnisonOscillator unison_;
     FeedbackBuffer looper_;
     KarplusStrong karplus_;
