@@ -1,6 +1,7 @@
 #include "CommandParser.h"
 #include "NoteUtils.h"
 #include "Presets.h"
+#include <ideath/Waveshaper.h>
 #include <sstream>
 #include <vector>
 #include <iostream>
@@ -151,6 +152,13 @@ ideath REPL commands:
   crush <bits> <rate>           BitCrusher (or "crush off")
   sat <drive> [off|adaa|2x]     Saturation, optional anti-aliasing (or "sat off")
   fold <drive> [mix] [off|adaa|2x]  Wavefolder, optional anti-aliasing (or "fold off")
+  shape <hard|asym> [drive] [bias] [off|adaa|2x]
+                                Waveshaper: hard clip or asymmetric soft clip
+                                (drive 1-64, bias -1..1 = even harmonics;
+                                5 Hz DC blocker on asym). (or "shape off")
+  xover <low|mid|high|sum> [lowHz] [highHz]
+                                LR4 crossover, hear one band (sum = allpass,
+                                flat). "xover bands <2|3>", "xover off"
   delay <time> <feedback>       Delay line (or "delay off")
   tape <time> <feedback> [wowDepth] [wowRate] [flutterDepth] [flutterRate] [lp] [hp] [drive]
                                 Tape delay (or "tape off")
@@ -182,6 +190,17 @@ ideath REPL commands:
   granular keepphase [on|off]   Rate changes keep the spawn phase
   loop <rec|stop|play|dub|off>  Looper (record, overdub, play)
   comp <thresh> <ratio> [attack] [release] [makeup]  Compressor (or "comp off")
+  mbd <on|off>                  Multiband upward/downward compression
+  mbd depth <0-1>               Wet/dry (dry = the crossover's band sum)
+  mbd time <0.1-10>             Scales RMS window, attack and release
+  mbd xover <lowHz> <highHz>    Split frequencies (default 200 / 2000)
+  mbd <low|mid|high|all> down <thresh> [ratio]
+                                Downward above thresh (default -12 dB, 4:1)
+  mbd <low|mid|high|all> up <thresh> [ratio] [cap] [floor]
+                                Upward below thresh (default -40 dB, 4:1,
+                                cap 21.4 dB, no boost under -90 dBFS)
+  mbd <low|mid|high|all> ar <attack> <release>   Gain attack / release (s)
+  mbd <low|mid|high|all> gain <dB>               Band output gain
   reverb <room|hall|shimmer> [params]  Reverb (or "reverb off")
   reverb predelay <sec>         Hall/shimmer pre-delay (0-0.12)
   reverb mod <depth> [rate]     Hall/shimmer tank modulation (depth 0-1,
@@ -1802,6 +1821,186 @@ bool parseCommand(const std::string& line, SharedState& shared)
         std::cout << "Wavefolder: drive=" << shared.staging.foldDrive
                   << " mix=" << shared.staging.foldMix
                   << " aa=" << kAaNames[shared.staging.foldAntialias] << std::endl;
+        return true;
+    }
+
+    if (cmd == "shape")
+    {
+        if (tokens.size() > 1 && tokens[1] == "off")
+        {
+            shared.staging.shapeEnabled = false;
+            shared.paramsReady.store(true, std::memory_order_release);
+            std::cout << "Waveshaper OFF" << std::endl;
+            return true;
+        }
+        size_t t = 1;
+        if (t < tokens.size() && (tokens[t] == "hard" || tokens[t] == "asym"))
+        {
+            shared.staging.shapeMode = tokens[t] == "asym" ? 1 : 0;
+            ++t;
+        }
+        // Then numbers in order (drive, bias); an off|adaa|2x word anywhere.
+        int number = 0;
+        for (; t < tokens.size(); ++t)
+        {
+            const int aa = parseAntialias(tokens[t]);
+            if (aa >= 0)
+                shared.staging.shapeAntialias = aa;
+            else if (number++ == 0)
+                shared.staging.shapeDrive = std::clamp(parseFloat(tokens[t], 4.0f), Waveshaper::kMinDrive,
+                                                       Waveshaper::kMaxDrive);
+            else
+                shared.staging.shapeBias = std::clamp(parseFloat(tokens[t], 0.0f), -1.0f, 1.0f);
+        }
+        shared.staging.shapeEnabled = true;
+        shared.paramsReady.store(true, std::memory_order_release);
+        static const char* kAaNames[] = { "off", "adaa", "2x" };
+        std::cout << "Waveshaper: " << (shared.staging.shapeMode == 1 ? "asym" : "hard")
+                  << " drive=" << shared.staging.shapeDrive << " bias=" << shared.staging.shapeBias
+                  << " aa=" << kAaNames[shared.staging.shapeAntialias] << std::endl;
+        return true;
+    }
+
+    if (cmd == "xover")
+    {
+        if (tokens.size() > 1 && tokens[1] == "off")
+        {
+            shared.staging.xoverEnabled = false;
+            shared.paramsReady.store(true, std::memory_order_release);
+            std::cout << "Crossover OFF" << std::endl;
+            return true;
+        }
+        if (tokens.size() > 2 && tokens[1] == "bands")
+        {
+            shared.staging.xoverBands = std::clamp(static_cast<int>(parseFloat(tokens[2], 3.0f)), 2, 3);
+        }
+        else if (tokens.size() > 1)
+        {
+            static const char* kSolo[] = { "low", "mid", "high", "sum" };
+            int solo = -1;
+            for (int i = 0; i < 4; ++i)
+                if (tokens[1] == kSolo[i])
+                    solo = i;
+            if (solo < 0)
+            {
+                std::cout << "Usage: xover <low|mid|high|sum> [lowHz] [highHz] | xover bands <2|3> | xover off"
+                          << std::endl;
+                return true;
+            }
+            shared.staging.xoverSolo = solo;
+            // Stored as the library clamps them, so the echo is what plays.
+            if (tokens.size() > 2)
+                shared.staging.xoverLow = std::clamp(parseFloat(tokens[2], 200.0f), Crossover::kMinFrequency, 0.45f * kReplSampleRate);
+            if (tokens.size() > 3)
+                shared.staging.xoverHigh = std::clamp(parseFloat(tokens[3], 2000.0f), Crossover::kMinFrequency, 0.45f * kReplSampleRate);
+        }
+        shared.staging.xoverEnabled = true;
+        shared.paramsReady.store(true, std::memory_order_release);
+        static const char* kSoloNames[] = { "low", "mid", "high", "sum" };
+        std::cout << "Crossover: " << shared.staging.xoverBands << " bands, solo "
+                  << kSoloNames[shared.staging.xoverSolo] << ", " << shared.staging.xoverLow << " / "
+                  << std::max(shared.staging.xoverHigh, shared.staging.xoverLow) << " Hz in effect"
+                  << (shared.staging.xoverBands == 2 && shared.staging.xoverSolo == 1 ? " (no mid in 2 bands: silent)" : "")
+                  << std::endl;
+        return true;
+    }
+
+    if (cmd == "mbd")
+    {
+        auto& st = shared.staging;
+        const char* usage = "Usage: mbd <on|off> | depth <0-1> | time <scale> | xover <lo> <hi> | "
+                            "<low|mid|high|all> <down thr [ratio] | up thr [ratio] [cap] [floor] | "
+                            "ar atk rel | gain dB>";
+        if (tokens.size() < 2)
+        {
+            std::cout << usage << std::endl;
+            return true;
+        }
+        const std::string& a = tokens[1];
+        int first = -1, last = -1;
+        if (a == "low") first = last = 0;
+        else if (a == "mid") first = last = 1;
+        else if (a == "high") first = last = 2;
+        else if (a == "all") { first = 0; last = 2; }
+
+        if (a == "off")
+        {
+            st.mbdEnabled = false;
+            shared.paramsReady.store(true, std::memory_order_release);
+            std::cout << "MultibandDynamics OFF" << std::endl;
+            return true;
+        }
+        else if (a == "on")
+        {
+        }
+        else if (a == "depth" && tokens.size() > 2)
+            st.mbdDepth = std::clamp(parseFloat(tokens[2], 1.0f), 0.0f, 1.0f);
+        else if (a == "time" && tokens.size() > 2)
+            st.mbdTimeScale = std::clamp(parseFloat(tokens[2], 1.0f), MultibandDynamics::kMinTimeScale,
+                                         MultibandDynamics::kMaxTimeScale);
+        else if (a == "xover" && tokens.size() > 3)
+        {
+            st.mbdXoverLow = std::clamp(parseFloat(tokens[2], 200.0f), Crossover::kMinFrequency, 0.45f * kReplSampleRate);
+            st.mbdXoverHigh = std::clamp(parseFloat(tokens[3], 2000.0f), Crossover::kMinFrequency, 0.45f * kReplSampleRate);
+        }
+        else if (first >= 0 && tokens.size() > 3)
+        {
+            const std::string& what = tokens[2];
+            for (int b = first; b <= last; ++b)
+            {
+                // Stored as the library clamps them, so the echo below is
+                // what plays.
+                if (what == "down")
+                {
+                    st.mbdUpper[b] = std::clamp(parseFloat(tokens[3], -12.0f), -120.0f, 0.0f);
+                    if (tokens.size() > 4) st.mbdDownRatio[b] = std::max(parseFloat(tokens[4], 4.0f), 1.0f);
+                }
+                else if (what == "up")
+                {
+                    st.mbdLower[b] = std::clamp(parseFloat(tokens[3], -40.0f), -120.0f, 0.0f);
+                    if (tokens.size() > 4) st.mbdUpRatio[b] = std::max(parseFloat(tokens[4], 4.0f), 1.0f);
+                    if (tokens.size() > 5)
+                        st.mbdCap[b] = std::clamp(parseFloat(tokens[5], MultibandDynamics::kDefaultCapDb), 0.0f,
+                                                  MultibandDynamics::kMaxCapDb);
+                    if (tokens.size() > 6)
+                        st.mbdFloor[b] = std::clamp(parseFloat(tokens[6], -90.0f), MultibandDynamics::kLevelFloorDb,
+                                                    0.0f);
+                }
+                else if (what == "ar" && tokens.size() > 4)
+                {
+                    st.mbdAttack[b] = std::clamp(parseFloat(tokens[3], 0.01f), 1e-4f, 10.0f);
+                    st.mbdRelease[b] = std::clamp(parseFloat(tokens[4], 0.1f), 1e-3f, 10.0f);
+                }
+                else if (what == "gain")
+                    st.mbdGain[b] = std::clamp(parseFloat(tokens[3], 0.0f), -40.0f, 40.0f);
+                else
+                {
+                    std::cout << usage << std::endl;
+                    return true;
+                }
+            }
+        }
+        else
+        {
+            std::cout << usage << std::endl;
+            return true;
+        }
+        st.mbdEnabled = true;
+        shared.paramsReady.store(true, std::memory_order_release);
+        static const char* kBand[] = { "low", "mid", "high" };
+        // Values in effect: the lower threshold acts as min(lower, upper),
+        // the floor as min(floor, lower) (MultibandDynamics.h).
+        std::cout << "MultibandDynamics: depth=" << st.mbdDepth << " time=" << st.mbdTimeScale
+                  << " xover=" << st.mbdXoverLow << "/" << std::max(st.mbdXoverHigh, st.mbdXoverLow) << std::endl;
+        for (int b = 0; b < 3; ++b)
+        {
+            const float lower = std::min(st.mbdLower[b], st.mbdUpper[b]);
+            const float floorDb = std::min(st.mbdFloor[b], lower);
+            std::cout << "  " << kBand[b] << ": down " << st.mbdUpper[b] << " dB " << st.mbdDownRatio[b]
+                      << ":1, up " << lower << " dB " << st.mbdUpRatio[b] << ":1 cap " << st.mbdCap[b]
+                      << " floor " << floorDb << ", A " << st.mbdAttack[b] << " R " << st.mbdRelease[b]
+                      << ", gain " << st.mbdGain[b] << " dB" << std::endl;
+        }
         return true;
     }
 

@@ -25,6 +25,9 @@ void AudioEngine::prepare(float sampleRate)
     hallReverb_.prepare(sampleRate);
     shimmerReverb_.prepare(sampleRate);
     wavefolder_.prepare(sampleRate);
+    waveshaper_.prepare(sampleRate);
+    crossover_.prepare(sampleRate);
+    mbd_.prepare(sampleRate);
     satAa_.prepare(sampleRate);
     unison_.prepare(sampleRate);
     looper_.prepare(sampleRate, 30.0f); // max 30 seconds loop
@@ -828,6 +831,36 @@ std::pair<float, float> AudioEngine::process()
         sample = comp_.process(sample);
     }
 
+    // --- MultibandDynamics (upward + downward, 3 bands) ---
+    // Re-enabling starts from a clean detector (no boost or reduction
+    // carried over from the last time it ran).
+    if (params_.mbdEnabled && !mbdWasEnabled_)
+        mbd_.reset();
+    mbdWasEnabled_ = params_.mbdEnabled;
+    if (params_.mbdEnabled)
+    {
+        // The setters with transcendental work (crossover tan, time
+        // coefficients, output gain) return early on unchanged values; the
+        // rest are clamps and two divisions each, so pushing every sample
+        // is cheap.
+        mbd_.setCrossoverFrequencies(params_.mbdXoverLow, params_.mbdXoverHigh);
+        mbd_.setDepth(params_.mbdDepth);
+        mbd_.setTimeScale(params_.mbdTimeScale);
+        for (int b = 0; b < MultibandDynamics::kBands; ++b)
+        {
+            mbd_.setUpperThreshold(b, params_.mbdUpper[b]);
+            mbd_.setDownwardRatio(b, params_.mbdDownRatio[b]);
+            mbd_.setLowerThreshold(b, params_.mbdLower[b]);
+            mbd_.setUpwardRatio(b, params_.mbdUpRatio[b]);
+            mbd_.setBoostCap(b, params_.mbdCap[b]);
+            mbd_.setFloor(b, params_.mbdFloor[b]);
+            mbd_.setAttack(b, params_.mbdAttack[b]);
+            mbd_.setRelease(b, params_.mbdRelease[b]);
+            mbd_.setOutputGain(b, params_.mbdGain[b]);
+        }
+        sample = mbd_.process(sample);
+    }
+
     // --- BitCrusher ---
     if (params_.crushEnabled)
     {
@@ -871,6 +904,40 @@ std::pair<float, float> AudioEngine::process()
         wavefolder_.setDrive(params_.foldDrive);
         wavefolder_.setMix(params_.foldMix);
         sample = wavefolder_.process(sample);
+    }
+
+    // --- Waveshaper (hard clip / asymmetric soft clip) ---
+    if (params_.shapeEnabled && !shapeWasEnabled_)
+        waveshaper_.reset();
+    shapeWasEnabled_ = params_.shapeEnabled;
+    if (params_.shapeEnabled)
+    {
+        waveshaper_.setMode(params_.shapeMode == 1 ? Waveshaper::Mode::Asymmetric
+                                                   : Waveshaper::Mode::HardClip);
+        waveshaper_.setAntialiasing(params_.shapeAntialias == 2   ? Antialiasing::Adaa2x
+                                    : params_.shapeAntialias == 1 ? Antialiasing::Adaa
+                                                                  : Antialiasing::Off);
+        waveshaper_.setDrive(params_.shapeDrive);
+        waveshaper_.setBias(params_.shapeBias);
+        sample = waveshaper_.process(sample);
+    }
+
+    // --- Crossover (band solo) ---
+    if (params_.xoverEnabled && !xoverWasEnabled_)
+        crossover_.reset();
+    xoverWasEnabled_ = params_.xoverEnabled;
+    if (params_.xoverEnabled)
+    {
+        crossover_.setBandCount(params_.xoverBands);
+        crossover_.setFrequencies(params_.xoverLow, params_.xoverHigh);
+        const auto b = crossover_.process(sample);
+        switch (params_.xoverSolo)
+        {
+            case 0:  sample = b.low; break;
+            case 1:  sample = b.mid; break;
+            case 2:  sample = b.high; break;
+            default: sample = b.low + b.mid + b.high; break;
+        }
     }
 
     // --- Chorus (multi-voice detune) ---

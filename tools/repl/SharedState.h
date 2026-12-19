@@ -7,6 +7,7 @@
 #include <ideath/MultiShapeWavetable.h>
 #include <ideath/DXFMSynth.h>
 #include <ideath/MatrixSynth.h>
+#include <ideath/MultibandDynamics.h>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -131,6 +132,40 @@ struct VoiceParams
     float foldDrive = 1.0f;
     float foldMix = 1.0f;
     int foldAntialias = 0; // 0 off (plain 1× fold), 1 Adaa, 2 Adaa2x
+
+    // Waveshaper
+    bool shapeEnabled = false;
+    int shapeMode = 0;      // 0 HardClip, 1 Asymmetric
+    float shapeDrive = 4.0f; // +12 dB: "shape hard" alone clips a −12 dBFS source
+    float shapeBias = 0.0f;
+    // 0 off, 1 Adaa, 2 Adaa2x.  Adaa by default: the REPL is the reference
+    // engine and a hard clip is the worst aliaser in the chain (11–12 dB
+    // less alias for half a sample of delay).
+    int shapeAntialias = 1;
+
+    // Crossover (band solo: audition one band of the split)
+    bool xoverEnabled = false;
+    int xoverBands = 3;
+    int xoverSolo = 3;      // 0 low, 1 mid, 2 high, 3 sum (allpass)
+    float xoverLow = 200.0f;
+    float xoverHigh = 2000.0f;
+
+    // MultibandDynamics (per band: 0 low, 1 mid, 2 high)
+    bool mbdEnabled = false;
+    float mbdDepth = 1.0f;
+    float mbdTimeScale = 1.0f;
+    float mbdXoverLow = 200.0f;
+    float mbdXoverHigh = 2000.0f;
+    float mbdUpper[3] = { -12.0f, -12.0f, -12.0f };
+    float mbdDownRatio[3] = { 4.0f, 4.0f, 4.0f };
+    float mbdLower[3] = { -40.0f, -40.0f, -40.0f };
+    float mbdUpRatio[3] = { 4.0f, 4.0f, 4.0f };
+    float mbdCap[3] = { ideath::MultibandDynamics::kDefaultCapDb, ideath::MultibandDynamics::kDefaultCapDb,
+                        ideath::MultibandDynamics::kDefaultCapDb };
+    float mbdFloor[3] = { -90.0f, -90.0f, -90.0f };
+    float mbdAttack[3] = { 0.01f, 0.01f, 0.01f };
+    float mbdRelease[3] = { 0.1f, 0.1f, 0.1f };
+    float mbdGain[3] = { 0.0f, 0.0f, 0.0f };
 
     // CombFilter
     bool combEnabled = false;

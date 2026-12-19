@@ -61,6 +61,12 @@ than comparing cross-host.
 | Wavefolder::process (mix 0) ³      |           2.346 µs |        4.58 |
 | Wavefolder::process (Adaa) ³       |           5.818 µs |       11.36 |
 | Wavefolder::process (Adaa2x) ³     |          22.467 µs |       43.88 |
+| Waveshaper::process (HardClip) ⁶   |           2.049 µs |        4.00 |
+| Waveshaper::process (HardClip, Adaa) ⁶ |       2.981 µs |        5.82 |
+| Waveshaper::process (HardClip, Adaa2x) ⁶ |    17.409 µs |       34.00 |
+| Waveshaper::process (Asymmetric) ⁶ |           4.660 µs |        9.10 |
+| Waveshaper::process (Asymmetric, Adaa) ⁶ |    10.111 µs |       19.75 |
+| Waveshaper::process (Asymmetric, Adaa2x) ⁶ |  33.062 µs |       64.57 |
 | BitCrusher::process                |           2.282 µs |        4.46 |
 | DelayLine::process                 |           2.091 µs |        4.08 |
 | TapeDelay::process ¹               |                  — |  17.5–18.2 |
@@ -80,6 +86,11 @@ than comparing cross-host.
 | GranularProcessor::process + setGrainRate/sample |    26.81 µs |    52.36 |
 | GranularProcessor::process + setGrainRateKeepingPhase/sample | 25.52 µs | 49.84 |
 | Compressor::process                |           7.647 µs |       14.94 |
+| Crossover::process (2 bands) ⁶     |           5.807 µs |       11.34 |
+| Crossover::process (3 bands) ⁶     |           6.833 µs |       13.35 |
+| Crossover::process (3 bands, splits moved per block) ⁶ | 6.572 µs | 12.84 |
+| MultibandDynamics::process (mono) ⁶ |         18.826 µs |       36.77 |
+| MultibandDynamics::process (stereo linked) ⁶ | 22.576 µs |     44.09 |
 | PeakLimiter::process ³             |           5.172 µs |       10.10 |
 | PeakLimiter::processStereo ³       |           5.633 µs |       11.00 |
 | Reverb::process                    |          11.359 µs |       22.19 |
@@ -406,3 +417,32 @@ than comparing cross-host.
   and running the L and R chains in one loop changed nothing beyond jitter
   (not kept).  The remaining ≈ 8 ns/sample is the eight interpolated reads
   themselves.
+
+- ⁶ Measured 2026-12-19 on the same Apple M2 Max host (load average ≈ 4),
+  100 samples per case; new rows, no predecessor.  In the same run the
+  reference rows read Wavefolder 6.50 (table 7.34), Compressor 14.15
+  (14.94), so this run sits ≈ 5–10 % under the table's host state.  Every
+  row includes the bench's own `sineAt` input (≈ 4 ns/sample: the
+  `Wavefolder (mix 0)` row is that loop alone), so `Waveshaper (HardClip)`
+  is close to free.  Asymmetric adds a tanh and the double-state DC
+  blocker; its ADAA steps cost a log-cosh each (HardClip's antiderivative
+  is a polynomial).  Adaa2x is two ADAA steps plus the halfband pair, as
+  for Wavefolder.  The 3-band Crossover runs seven SVF stages against the
+  2-band's three but costs only ≈ 2 ns/sample more: the stages of a split
+  are independent chains the core overlaps.  Moving both splits once per
+  block (two tan()) is within run-to-run spread.  MultibandDynamics is
+  the 3-band Crossover plus, per band, a log2 and an exp2 for the detector
+  and gain (≈ 8 ns/band/sample); stereo adds the second crossover.
+  After these rows were taken, each band sample is flushed to 0 below
+  1e−15 before it is squared (no denormal square on silence at low
+  splits).  A/B of that one line, same build and host state (load ≈ 7,
+  three runs of 200 samples each): mono 20.80 vs 20.14 µs (+0.7 µs per
+  512 samples ≈ +1.3 ns/sample, +3 %), stereo 26.57 vs 26.32 µs (within
+  spread).  The attack / release then moved from the level to the gain
+  (one compare and a snap test per band, same transcendental count):
+  at load ≈ 7, mono 20.9 µs (20.8 before), stereo 27.4 µs (26.6), while
+  Compressor read 7.80–7.96 against its 7.65 row — host drift of the
+  same size.  The rows above are left as measured at load ≈ 4.
+  Object sizes (no heap; the halfband taps are shared library statics):
+  Waveshaper 568 B (504 B of it the halfband histories), Crossover 100 B,
+  MultibandDynamics 456 B (two Crossovers + per-band state).
