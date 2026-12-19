@@ -119,7 +119,7 @@ Polyphony) are excluded because the REPL itself serves that role.
   |-----------|-----------|-------|
   | Reverb | ±1.5 | kWetScale=3, multi-comb sum |
   | HallReverb / ShimmerReverb | ±35 | steady sine parked on the strongest tank mode at size 1 (T60 30 s): peak/mean modal power 2·T60 / (6.908·ΣL) = 16.9 × broadband power gain 30 / 3.87 = 7.75 → amplitude 11.4, × 3.03 for the strongest of ≈ 10⁴ Rayleigh-distributed modes (paper worst case with modulation off; modulation smears the modes and program material sits far below). Shimmer's wet output is RMS-normalised to the Hall level |
-  | FormantFilter | ±Q (up to ±10) | 3 parallel BPs, Q=1/k at max resonance |
+  | FormantFilter | ±10.2 (steady sine) | 3 parallel BPs, each peaking at Q = 1/k (10 at resonance 1), weighted by gains ≤ 1 and summed: the largest steady sine gain max_f \|Σ gᵢ·BPᵢ(f)\| over morph 0–10 (step 0.05), shift ±12 st and 22.05–96 kHz is 10.14, vowel A (F2's skirt adds to F1's peak). Onset transients can ring above the steady gain |
   | SVFilter | ±Q (up to ±50) | resonant peak at cutoff, Q=1/(2−2×resonance); resonance is clamped to 0.99 → Q = 50 |
   | Biquad | ±Q | resonant peak, Q passed directly |
   | UnisonOscillator | ±√N (up to ±4) | N voices in-phase, gain comp ÷√N |
