@@ -3,11 +3,13 @@
 #include "Presets.h"
 #include <ideath/Waveshaper.h>
 #include <ideath/Distortion.h>
+#include <ideath/FormantFilter.h>
 #include <sstream>
 #include <vector>
 #include <iostream>
 #include <cctype>
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <random>
 
@@ -150,6 +152,12 @@ ideath REPL commands:
                                 cutoff 50 Hz → 6 kHz). Re-pinged on every
                                 note-on / sequencer step.
   filter <lp|hp|bp> <freq> <Q>  SVFilter (or "filter off")
+  formant <morph> [shift] [res] [mix]
+                                Formant filter: morph 0-10 (A E I O U ʊ ʌ æ ɛ
+                                ɪ ɝ, fractions interpolate neighbours), shift
+                                -12..12 st (all formants × 2^(s/12)), res 0-1,
+                                mix 0-1. "formant shift <st>" alone keeps the
+                                rest. (or "formant off")
   crush <bits> <rate>           BitCrusher (or "crush off")
   sat <drive> [off|adaa|2x]     Saturation, optional anti-aliasing (or "sat off")
   fold <drive> [mix] [off|adaa|2x]  Wavefolder, optional anti-aliasing (or "fold off")
@@ -950,6 +958,67 @@ bool parseCommand(const std::string& line, SharedState& shared)
             if (tokens.size() > 3)
                 shared.staging.filterQ = parseFloat(tokens[3], 0.707f);
         }
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "formant")
+    {
+        // formant off                          → disable
+        // formant shift <semitones>             → shift only
+        // formant <morph> [shift] [res] [mix]
+        auto& st = shared.staging;
+        if (tokens.size() > 1 && tokens[1] == "off")
+        {
+            st.formantEnabled = false;
+        }
+        else if (tokens.size() > 1 && tokens[1] == "shift")
+        {
+            if (tokens.size() < 3)
+            {
+                std::cout << "Usage: formant shift <semitones>" << std::endl;
+                return true;
+            }
+            st.formantEnabled = true;
+            st.formantShift = parseFloat(tokens[2], 0.0f);
+        }
+        else
+        {
+            st.formantEnabled = true;
+            if (tokens.size() > 1)
+                st.formantMorph = parseFloat(tokens[1], 0.0f);
+            if (tokens.size() > 2)
+                st.formantShift = parseFloat(tokens[2], 0.0f);
+            if (tokens.size() > 3)
+                st.formantResonance = parseFloat(tokens[3], 0.5f);
+            if (tokens.size() > 4)
+                st.formantMix = parseFloat(tokens[4], 1.0f);
+        }
+        // Echo the values in effect (the filter clamps them the same way).
+        // "nan" / "inf" parse as numbers; NaN would pass through std::clamp
+        // and index the vowel names below, so non-finite words fall back.
+        auto finiteOr = [](float v, float fallback) { return std::isfinite(v) ? v : fallback; };
+        st.formantMorph = finiteOr(st.formantMorph, 0.0f);
+        st.formantShift = finiteOr(st.formantShift, 0.0f);
+        st.formantResonance = finiteOr(st.formantResonance, 0.5f);
+        st.formantMix = finiteOr(st.formantMix, 1.0f);
+        st.formantMorph = std::clamp(st.formantMorph, 0.0f, ideath::FormantFilter::kMaxMorph);
+        st.formantShift = std::clamp(st.formantShift, -ideath::FormantFilter::kMaxShiftSemitones,
+                                     ideath::FormantFilter::kMaxShiftSemitones);
+        st.formantResonance = std::clamp(st.formantResonance, 0.0f, 1.0f);
+        st.formantMix = std::clamp(st.formantMix, 0.0f, 1.0f);
+        static const char* const kVowelNames[ideath::FormantFilter::kNumVowels] = {
+            "A", "E", "I", "O", "U", "ʊ (book)", "ʌ (but)", "æ (bat)", "ɛ (bet)", "ɪ (bit)", "ɝ (bird)"
+        };
+        const int lower = static_cast<int>(st.formantMorph);
+        std::cout << "Formant: " << (st.formantEnabled ? "ON" : "OFF")
+                  << " morph=" << st.formantMorph << " [" << kVowelNames[lower];
+        if (st.formantMorph > static_cast<float>(lower)) // between two vowels
+            std::cout << " → " << kVowelNames[lower + 1];
+        std::cout << "]"
+                  << " shift=" << st.formantShift << "st"
+                  << " res=" << st.formantResonance
+                  << " mix=" << st.formantMix << std::endl;
         shared.paramsReady.store(true, std::memory_order_release);
         return true;
     }

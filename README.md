@@ -49,7 +49,7 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **SVFilter** | Trapezoidal integrated SVF (LP/HP/BP/Notch, modulation-safe) |
 | **CombFilter** | Feedback comb filter with damping for resonator / Karplus-Strong tones |
 | **AllpassFilter** | Schroeder allpass diffusor (direct-form II, integer-sample delay). Flat magnitude, phase-only reshaping — building block for diffusion networks (Freeverb tails, Gardner reverbs, sparse-impulse diffusors) |
-| **FormantFilter** | 3 parallel bandpass SVF, vowel morph A-E-I-O-U |
+| **FormantFilter** | 3 parallel bandpass SVF, vowel morph over 11 vowels (A E I O U, then ʊ ʌ æ ɛ ɪ ɝ from Peterson & Barney), formant shift ±12 semitones independent of the input pitch |
 | **HarmonicWavetable** | 128-table morphing wavetable, additive harmonic series, band-limited, continuous morph (tables shared by all instances) |
 | **FunctionGenerator** | West Coast rise/fall envelope (0-Coast Contour, MATHS), shared curve, cycle mode, end-of-cycle pulse |
 | **KarplusStrong** | Plucked-string synthesis: noise burst into LP-filtered delay-line feedback; freq/decay/damping/exciter with filter-loss-compensated loop gain and LP-phase-compensated loop length (in tune at any damping); DC-free exciter (burst sum cancelled over one loop length, harmonics untouched); per-pluck exciter tone (soft finger LP ↔ raw burst ↔ hard pick shelf, decay untouched) |

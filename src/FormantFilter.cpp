@@ -8,6 +8,13 @@ namespace ideath {
 constexpr float FormantFilter::kFreqs[kNumVowels][3];
 constexpr float FormantFilter::kGains[kNumVowels][3];
 
+FormantFilter::FormantFilter()
+{
+    // The bands start as default SVFilters (1 kHz low-pass); tune them to the
+    // default vowel so a filter that skips prepare() is still a formant bank.
+    updateFormants();
+}
+
 void FormantFilter::prepare(float sampleRate)
 {
     sampleRate_ = sampleRate;
@@ -25,7 +32,15 @@ void FormantFilter::reset()
 
 void FormantFilter::setMorph(float morph)
 {
-    morph_ = std::clamp(morph, 0.0f, 4.0f);
+    morph_ = std::clamp(morph, 0.0f, kMaxMorph);
+    updateFormants();
+}
+
+void FormantFilter::setShift(float semitones)
+{
+    shift_ = std::clamp(semitones, -kMaxShiftSemitones, kMaxShiftSemitones);
+    // exp2(0) = 1 exactly, so a zero shift leaves every frequency untouched.
+    shiftRatio_ = std::exp2(shift_ / 12.0f);
     updateFormants();
 }
 
@@ -58,7 +73,8 @@ void FormantFilter::updateFormants()
 
     for (int i = 0; i < 3; ++i)
     {
-        float freq = kFreqs[lower][i] + frac * (kFreqs[upper][i] - kFreqs[lower][i]);
+        // SVFilter clamps the shifted cutoff to 0.45·sr.
+        float freq = (kFreqs[lower][i] + frac * (kFreqs[upper][i] - kFreqs[lower][i])) * shiftRatio_;
         gain_[i] = kGains[lower][i] + frac * (kGains[upper][i] - kGains[lower][i]);
 
         band_[i].setCutoff(freq);

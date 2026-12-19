@@ -1,7 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/FormantFilter.h>
+#include <ideath/SVFilter.h>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 #include <numeric>
 
@@ -182,21 +184,28 @@ TEST_CASE("FormantFilter: reset clears state", "[formant]")
     REQUIRE_THAT(out, WithinAbs(0.0f, 1e-6f));
 }
 
-TEST_CASE("FormantFilter: morph clamps to [0, 4]", "[formant]")
+TEST_CASE("FormantFilter: morph and shift clamp to their ranges", "[formant]")
 {
-    FormantFilter ff;
-    ff.prepare(kSR);
+    // setMorph clamps to [0, kMaxMorph] and setShift to ±kMaxShiftSemitones
+    // before anything is computed, so an out-of-range value must leave the
+    // filter in exactly the state of the range end: outputs bit-identical.
+    auto input = sine(700.0f, kBlock);
 
-    // Out of range values should not crash
-    ff.setMorph(-1.0f);
-    ff.process(0.5f);
+    auto run = [&](float morph, float shift) {
+        FormantFilter ff;
+        ff.prepare(kSR);
+        ff.setMorph(morph);
+        ff.setShift(shift);
+        return processBlock(ff, input);
+    };
 
-    ff.setMorph(5.0f);
-    ff.process(0.5f);
-
-    // Just verify no crash or NaN
-    float out = ff.process(0.5f);
-    REQUIRE(std::isfinite(out));
+    REQUIRE(FormantFilter::kMaxMorph == 10.0f);
+    REQUIRE(run(-1.0f, 0.0f) == run(0.0f, 0.0f));
+    REQUIRE(run(-100.0f, 0.0f) == run(0.0f, 0.0f));
+    REQUIRE(run(11.0f, 0.0f) == run(FormantFilter::kMaxMorph, 0.0f));
+    REQUIRE(run(1000.0f, 0.0f) == run(FormantFilter::kMaxMorph, 0.0f));
+    REQUIRE(run(2.0f, -20.0f) == run(2.0f, -FormantFilter::kMaxShiftSemitones));
+    REQUIRE(run(2.0f, 20.0f) == run(2.0f, FormantFilter::kMaxShiftSemitones));
 }
 
 TEST_CASE("FormantFilter: resonance affects peak sharpness", "[formant]")
@@ -246,12 +255,13 @@ TEST_CASE("FormantFilter: long-run stability (10 seconds)", "[formant]")
 
 // --- All vowels produce output ---
 
-TEST_CASE("FormantFilter: all 5 vowels produce audible output", "[formant]")
+TEST_CASE("FormantFilter: all 11 vowels produce audible output", "[formant]")
 {
     // Each vowel should produce meaningful output for broadband input.
     // Use a mid-frequency sine that overlaps at least one formant per vowel.
-    for (float morph : {0.0f, 1.0f, 2.0f, 3.0f, 4.0f})
+    for (int v = 0; v < FormantFilter::kNumVowels; ++v)
     {
+        const float morph = static_cast<float>(v);
         FormantFilter ff;
         ff.prepare(kSR);
         ff.setMorph(morph);
@@ -264,7 +274,8 @@ TEST_CASE("FormantFilter: all 5 vowels produce audible output", "[formant]")
 
         INFO("Morph=" << morph << " RMS=" << r);
         // BP at 500Hz near F1: gain is at least moderate for all vowels.
-        // Minimum: vowel A (F1=800, 500/800=0.625) → gain ≈ 0.5.
+        // Farthest F1s: A (800, 500/800=0.625) and æ (765.6, 0.65) → F1
+        // band alone ≈ 0.5.
         // Threshold 0.05 catches silence (broken formant).
         REQUIRE(r > 0.05f);
     }
@@ -298,4 +309,253 @@ TEST_CASE("FormantFilter: extreme resonance stays finite", "[formant]")
     // Transient overshoot can exceed Q by a few percent. Bound = Q + 10%.
     for (float s : outMax)
         REQUIRE(std::fabs(s) < 11.0f);
+}
+
+// --- Vowel table, formant shift ---
+
+// Steady-state RMS of the filter's response to a unit sine at `freq` (an
+// integer number of Hz).  The sine is generated in double so its phase does
+// not drift; 0.1 s of settling (at the default resonance, Q = 1.33, the
+// lowest band used here — A's F1 at −12 st, 400 Hz — decays with
+// τ = Q/(π·fc) = 1.1 ms → e^−94 after 0.1 s), then one second, which
+// holds an integer number of cycles, so Σ sin² over the window is exactly
+// N/2 and the RMS is exactly |H|/√2 up to float rounding.
+static double steadyRms(FormantFilter& ff, int freq, float sr = kSR)
+{
+    const int settle = static_cast<int>(sr / 10.0f);
+    const int window = static_cast<int>(sr);
+    double sum = 0.0;
+    for (int n = 0; n < settle + window; ++n)
+    {
+        const double ph = 2.0 * M_PI * static_cast<double>(freq) * n / sr;
+        const float y = ff.process(static_cast<float>(std::sin(ph)));
+        if (n >= settle)
+            sum += static_cast<double>(y) * y;
+    }
+    return std::sqrt(sum / window);
+}
+
+// Expected table: A–U as before, then Peterson & Barney (1952) adult male
+// averages × 1.16 (their reported female/male formant ratio), gains the
+// per-formant mean of A–U.
+static constexpr float kPb = 1.16f;
+static constexpr float kExpectedFreqs[11][3] = {
+    { 800.0f, 1150.0f, 2800.0f },                      // A
+    { 400.0f, 1600.0f, 2700.0f },                      // E
+    { 350.0f, 2300.0f, 3000.0f },                      // I
+    { 450.0f,  800.0f, 2830.0f },                      // O
+    { 325.0f,  700.0f, 2530.0f },                      // U
+    { 440.0f * kPb, 1020.0f * kPb, 2240.0f * kPb },    // ʊ book
+    { 640.0f * kPb, 1190.0f * kPb, 2390.0f * kPb },    // ʌ but
+    { 660.0f * kPb, 1720.0f * kPb, 2410.0f * kPb },    // æ bat
+    { 530.0f * kPb, 1840.0f * kPb, 2480.0f * kPb },    // ɛ bet
+    { 390.0f * kPb, 1990.0f * kPb, 2550.0f * kPb },    // ɪ bit
+    { 490.0f * kPb, 1350.0f * kPb, 1690.0f * kPb },    // ɝ bird
+};
+static constexpr float kExpectedGains[11][3] = {
+    { 1.0f, 0.5f, 0.25f }, { 1.0f, 0.7f, 0.3f }, { 1.0f, 0.5f, 0.2f },
+    { 1.0f, 0.5f, 0.2f },  { 1.0f, 0.4f, 0.2f },
+    { 1.0f, 0.52f, 0.23f }, { 1.0f, 0.52f, 0.23f }, { 1.0f, 0.52f, 0.23f },
+    { 1.0f, 0.52f, 0.23f }, { 1.0f, 0.52f, 0.23f }, { 1.0f, 0.52f, 0.23f },
+};
+
+TEST_CASE("FormantFilter: vowels 0-10 are the specified table", "[formant]")
+{
+    // At an integer morph the interpolation is f + 0·(…) = f exactly, so each
+    // vowel must equal three SVF band-passes built from the table above,
+    // bit for bit.  Vowels 0–4 pin A–U to their old positions and values
+    // (morph 4 is still U); 5–10 pin the added vowels.
+    REQUIRE(FormantFilter::kNumVowels == 11);
+    auto input = sine(523.0f, kBlock);
+    for (int v = 0; v < 11; ++v)
+    {
+        FormantFilter ff;
+        ff.prepare(kSR);
+        ff.setMorph(static_cast<float>(v));
+
+        SVFilter ref[3];
+        for (int i = 0; i < 3; ++i)
+        {
+            ref[i].prepare(kSR);
+            ref[i].setCutoff(kExpectedFreqs[v][i]);
+            ref[i].setResonance(0.3f + 0.5f * 0.65f); // default resonance 0.5
+            ref[i].setMode(SVFilter::Mode::Bandpass);
+        }
+
+        INFO("vowel " << v);
+        for (float x : input)
+        {
+            float wet = 0.0f;
+            for (int i = 0; i < 3; ++i)
+                wet += ref[i].process(x) * kExpectedGains[v][i];
+            const float expected = x * (1.0f - 1.0f) + wet * 1.0f;
+            REQUIRE(ff.process(x) == expected);
+        }
+    }
+}
+
+TEST_CASE("FormantFilter: setShift(0) is bit-identical with no shift", "[formant]")
+{
+    // exp2(0) = 1 exactly and f × 1 = f, so the coefficients are unchanged.
+    auto input = sine(611.0f, kBlock);
+    for (float morph : {0.0f, 2.5f, 4.0f, 7.3f, 10.0f})
+    {
+        for (float res : {0.0f, 0.5f, 1.0f})
+        {
+            FormantFilter plain;
+            plain.prepare(kSR);
+            plain.setMorph(morph);
+            plain.setResonance(res);
+
+            FormantFilter zero;
+            zero.prepare(kSR);
+            zero.setMorph(morph);
+            zero.setResonance(res);
+            zero.setShift(0.0f);
+
+            INFO("morph " << morph << " res " << res);
+            REQUIRE(processBlock(plain, input) == processBlock(zero, input));
+        }
+    }
+}
+
+TEST_CASE("FormantFilter: shift scales the response along frequency", "[formant]")
+{
+    // A band-pass's gain depends only on f / fc, so with every formant at
+    // r·fc the response at r·f equals the unshifted response at f.  The TPT
+    // SVF is the prewarped bilinear transform of the analog band-pass: its
+    // gain depends on tan(πf/sr) / tan(πfc/sr) instead, which is not exactly
+    // scale-invariant.  The closed form Σ gᵢ·s/(s² + k·s + 1) at
+    // s = j·tan(πf/sr)/tan(π·r·fcᵢ/sr) (k = 0.75 at resonance 0.5) puts vowel
+    // A's shifted / unshifted response at −0.47 % (+12 st, 2 kHz vs 1 kHz)
+    // and +0.12 % (−12 st, 500 Hz vs 1 kHz).  Tolerance 1 % (relative)
+    // covers both with margin; the measurement itself is exact to float
+    // rounding (steadyRms).
+    FormantFilter plain;
+    plain.prepare(kSR);
+    plain.setMorph(0.0f);
+    const double base = steadyRms(plain, 1000);
+
+    FormantFilter up;
+    up.prepare(kSR);
+    up.setMorph(0.0f);
+    up.setShift(12.0f);
+    const double shiftedUp = steadyRms(up, 2000);
+
+    FormantFilter down;
+    down.prepare(kSR);
+    down.setMorph(0.0f);
+    down.setShift(-12.0f);
+    const double shiftedDown = steadyRms(down, 500);
+
+    INFO("base " << base << " +12 " << shiftedUp << " -12 " << shiftedDown);
+    REQUIRE(std::fabs(shiftedUp / base - 1.0) < 0.01);
+    REQUIRE(std::fabs(shiftedDown / base - 1.0) < 0.01);
+}
+
+TEST_CASE("FormantFilter: +12 st moves F1 away from its old frequency", "[formant]")
+{
+    // Vowel A, F1 = 800 Hz.  Requirement: after +12 st the old F1 is at
+    // least 6 dB down (the formant has left), and the new F1 position
+    // (1600 Hz) is louder than it was.  Closed form (as above): at 800 Hz
+    // the shifted response is 0.468 of the unshifted (−6.6 dB); at 1600 Hz
+    // it rises from 1.017 to 1.729.  Measurement is exact to float rounding.
+    FormantFilter plain;
+    plain.prepare(kSR);
+    plain.setMorph(0.0f);
+    FormantFilter shifted;
+    shifted.prepare(kSR);
+    shifted.setMorph(0.0f);
+    shifted.setShift(12.0f);
+
+    const double oldF1Plain = steadyRms(plain, 800);
+    const double oldF1Shifted = steadyRms(shifted, 800);
+    plain.reset();
+    shifted.reset();
+    const double newF1Plain = steadyRms(plain, 1600);
+    const double newF1Shifted = steadyRms(shifted, 1600);
+
+    INFO("800 Hz: " << oldF1Plain << " → " << oldF1Shifted
+         << ", 1600 Hz: " << newF1Plain << " → " << newF1Shifted);
+    REQUIRE(oldF1Shifted < 0.5 * oldF1Plain);
+    REQUIRE(newF1Shifted > newF1Plain);
+}
+
+TEST_CASE("FormantFilter: added vowels sound and have their own F1", "[formant]")
+{
+    // Each added vowel at its own F1: the F1 band alone peaks at Q = 1/k =
+    // 1.33 (resonance 0.5); the closed form with all three bands gives
+    // ≥ 1.36 for every added vowel → RMS ≥ 0.96 for a unit sine.
+    // Requirement: audible, i.e. no more than 6 dB below the input's RMS
+    // (0.707 / 2 = 0.354).
+    for (int v = 5; v < 11; ++v)
+    {
+        FormantFilter ff;
+        ff.prepare(kSR);
+        ff.setMorph(static_cast<float>(v));
+        const double r = steadyRms(ff, static_cast<int>(kExpectedFreqs[v][0] + 0.5f));
+        INFO("vowel " << v << " RMS at F1 " << r);
+        REQUIRE(r > 0.354);
+    }
+
+    // ɪ (F1 452 Hz) against ʌ (F1 742 Hz): each is louder at its own F1, so
+    // the order flips between the two frequencies.  Closed form: ɪ/ʌ = 1.38
+    // at 450 Hz, ʌ/ɪ = 2.37 at 742 Hz.
+    auto at = [](float morph, int freq) {
+        FormantFilter ff;
+        ff.prepare(kSR);
+        ff.setMorph(morph);
+        return steadyRms(ff, freq);
+    };
+    REQUIRE(at(9.0f, 450) > at(6.0f, 450));
+    REQUIRE(at(6.0f, 742) > at(9.0f, 742));
+}
+
+TEST_CASE("FormantFilter: max shift x low sample rate x max resonance stays finite", "[formant]")
+{
+    // +12 st on I's F3 (3000 Hz) asks for 6 kHz: within 0.45·22050 = 9922 Hz,
+    // beyond 0.45·8000 = 3600 Hz, where SVFilter clamps the cutoff — both
+    // the plain and the clamped path run.  Broadband input (xorshift32 noise
+    // at full scale) excites every band; 0.5 s per setting.
+    for (float sr : {22050.0f, 8000.0f})
+    {
+        for (float shift : {-12.0f, 12.0f})
+        {
+            for (float morph = 0.0f; morph <= FormantFilter::kMaxMorph; morph += 0.5f)
+            {
+                FormantFilter ff;
+                ff.prepare(sr);
+                ff.setResonance(1.0f);
+                ff.setShift(shift);
+                ff.setMorph(morph);
+                uint32_t state = 0x12345678u;
+                const int n = static_cast<int>(sr / 2.0f);
+                bool finite = true;
+                for (int i = 0; i < n; ++i)
+                {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    const float x = static_cast<float>(state) / 2147483648.0f - 1.0f;
+                    finite = finite && std::isfinite(ff.process(x));
+                }
+                INFO("sr " << sr << " shift " << shift << " morph " << morph);
+                REQUIRE(finite);
+            }
+        }
+    }
+}
+
+TEST_CASE("FormantFilter: default-constructed is vowel A at 44.1 kHz without prepare", "[formant]")
+{
+    // Primitive convention: default-constructible with a 44100 Hz fallback.
+    // A fresh filter must already be the formant bank (morph 0, shift 0,
+    // resonance 0.5), i.e. bit-identical with prepare(44100): both compute
+    // the same coefficients from the same parameters, and the states start
+    // at zero either way.
+    FormantFilter fresh;
+    FormantFilter prepared;
+    prepared.prepare(44100.0f);
+    auto input = sine(800.0f, kBlock);
+    REQUIRE(processBlock(fresh, input) == processBlock(prepared, input));
 }

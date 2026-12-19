@@ -36,6 +36,7 @@ See the project wiki for VSCode / Vim integration examples.
 ```
 Source (osc | wt | noise | fm | unison | pluck | modal | harmonic | bowed | ping)
   → Filter
+  → FormantFilter
   → AdsrEnvelope
   → Compressor
   → MultibandDynamics
@@ -149,6 +150,7 @@ One of each kind, by ear:
 | Command | Description |
 |---------|-------------|
 | `filter <lp\|hp\|bp> <freq> <Q>` | Biquad filter |
+| `formant <morph> [shift_st] [res] [mix]` | Formant filter: three band-passes at a vowel's formants. `morph` 0–10 = A, E, I, O, U, ʊ (book), ʌ (but), æ (bat), ɛ (bet), ɪ (bit), ɝ (bird); fractions interpolate between neighbours. `shift` −12…+12 semitones multiplies every formant by 2^(s/12), whatever the note (+5 ≈ an adult-to-child vocal tract). `res` 0–1 (default 0.5), `mix` 0–1 (default 1). Out-of-range values are clamped and the echo shows what is in effect. `formant shift <st>` changes the shift alone; `formant off` to disable. Sweep by sending steps over TCP: `for m in 0 0.5 1 1.5 2 2.5 3 3.5 4 4.5 5 5.5 6 6.5 7 7.5 8 8.5 9 9.5 10; do echo "formant $m"; sleep 0.15; done \| nc localhost 7777` |
 | `crush <bits> <downsample_rate>` | BitCrusher |
 | `sat <drive> [off\|adaa\|2x]` | Saturation (tanh drive). Third word picks anti-aliasing: `off` (default, plain tanh), `adaa` (first-order ADAA, ≈ 8–12 dB less alias, half-sample delay, −11.7 dB at 20 kHz), `2x` (ADAA at 2× between halfband filters, ≈ 15–22 dB less alias, −2.2 dB at 20 kHz, 22.75-sample delay). The mode word may come in any position after the drive and stays set until changed |
 | `fold <drive> [mix] [off\|adaa\|2x]` | Wavefolder (sine-based, `fold off` to disable). An `off`/`adaa`/`2x` word anywhere after the drive picks anti-aliasing as for `sat` (`fold 3 2x` keeps the mix); dry and wet stay time-aligned at every mix |
