@@ -13,6 +13,7 @@
 #include <ideath/DelayLine.h>
 #include <ideath/TapeDelay.h>
 #include <ideath/CombFilter.h>
+#include <ideath/FormantFilter.h>
 #include <ideath/AllpassFilter.h>
 #include <ideath/LFO.h>
 #include <ideath/FunctionGenerator.h>
@@ -70,6 +71,13 @@ private:
     Noise noise_;
     AdsrEnvelope env_;
     SVFilter filter_;
+    FormantFilter formant_;
+    bool formantWasEnabled_ = false;
+    // Values last handed to formant_ (its defaults until then): each setter
+    // recomputes three band-passes (three tan()), so they run on change only.
+    float formantMorph_ = 0.0f;
+    float formantShift_ = 0.0f;
+    float formantResonance_ = 0.5f;
     BitCrusher crush_;
     DelayLine delay_;
     TapeDelay tapeDelay_;

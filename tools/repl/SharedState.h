@@ -185,6 +185,13 @@ struct VoiceParams
     float mbdRelease[3] = { 0.1f, 0.1f, 0.1f };
     float mbdGain[3] = { 0.0f, 0.0f, 0.0f };
 
+    // FormantFilter (vowel morph + formant shift, after the filter)
+    bool  formantEnabled   = false;
+    float formantMorph     = 0.0f;  // 0–10: A E I O U ʊ ʌ æ ɛ ɪ ɝ
+    float formantShift     = 0.0f;  // semitones, ±12
+    float formantResonance = 0.5f;
+    float formantMix       = 1.0f;
+
     // CombFilter
     bool combEnabled = false;
     float combDelay = 0.01f;

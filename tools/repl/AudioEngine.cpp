@@ -11,6 +11,7 @@ void AudioEngine::prepare(float sampleRate)
     wt_.prepare(sampleRate);
     env_.prepare(sampleRate);
     filter_.prepare(sampleRate);
+    formant_.prepare(sampleRate);
     crush_.prepare(sampleRate);
     delay_.prepare(sampleRate, 2.0f); // max 2 seconds delay
     tapeDelay_.prepare(sampleRate, 2.0f);
@@ -812,6 +813,33 @@ std::pair<float, float> AudioEngine::process()
         }
 
         sample = filter_.process(sample);
+    }
+
+    // --- FormantFilter (vowel morph + shift) ---
+    // Beside the filter, before the envelope, for the same reason: the ADSR
+    // retrigger fade masks the band-pass state transients.
+    if (params_.formantEnabled && !formantWasEnabled_)
+        formant_.reset(); // no ringing left over from the last time it ran
+    formantWasEnabled_ = params_.formantEnabled;
+    if (params_.formantEnabled)
+    {
+        if (params_.formantMorph != formantMorph_)
+        {
+            formant_.setMorph(params_.formantMorph);
+            formantMorph_ = params_.formantMorph;
+        }
+        if (params_.formantShift != formantShift_)
+        {
+            formant_.setShift(params_.formantShift);
+            formantShift_ = params_.formantShift;
+        }
+        if (params_.formantResonance != formantResonance_)
+        {
+            formant_.setResonance(params_.formantResonance);
+            formantResonance_ = params_.formantResonance;
+        }
+        formant_.setMix(params_.formantMix);
+        sample = formant_.process(sample);
     }
 
     // --- Envelope (VCA — after filter so retrigger fade masks filter transients) ---
