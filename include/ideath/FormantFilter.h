@@ -17,7 +17,8 @@ public:
     /// setShift() clamps to ±kMaxShiftSemitones.
     static constexpr float kMaxShiftSemitones = 12.0f;
 
-    FormantFilter() = default;
+    /// Usable without prepare(): vowel A at 44100 Hz.
+    FormantFilter();
 
     void prepare(float sampleRate);
     void reset();

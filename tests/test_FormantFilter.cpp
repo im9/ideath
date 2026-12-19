@@ -545,3 +545,17 @@ TEST_CASE("FormantFilter: max shift x low sample rate x max resonance stays fini
         }
     }
 }
+
+TEST_CASE("FormantFilter: default-constructed is vowel A at 44.1 kHz without prepare", "[formant]")
+{
+    // Primitive convention: default-constructible with a 44100 Hz fallback.
+    // A fresh filter must already be the formant bank (morph 0, shift 0,
+    // resonance 0.5), i.e. bit-identical with prepare(44100): both compute
+    // the same coefficients from the same parameters, and the states start
+    // at zero either way.
+    FormantFilter fresh;
+    FormantFilter prepared;
+    prepared.prepare(44100.0f);
+    auto input = sine(800.0f, kBlock);
+    REQUIRE(processBlock(fresh, input) == processBlock(prepared, input));
+}

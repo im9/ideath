@@ -8,6 +8,13 @@ namespace ideath {
 constexpr float FormantFilter::kFreqs[kNumVowels][3];
 constexpr float FormantFilter::kGains[kNumVowels][3];
 
+FormantFilter::FormantFilter()
+{
+    // The bands start as default SVFilters (1 kHz low-pass); tune them to the
+    // default vowel so a filter that skips prepare() is still a formant bank.
+    updateFormants();
+}
+
 void FormantFilter::prepare(float sampleRate)
 {
     sampleRate_ = sampleRate;
