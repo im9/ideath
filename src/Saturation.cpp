@@ -1,4 +1,5 @@
 #include <ideath/Saturation.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -37,7 +38,7 @@ constexpr double kMinStep = 1e-5;
 
 void AntialiasedTanh::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     reset();
 }
 
@@ -51,6 +52,7 @@ void AntialiasedTanh::reset()
 
 void AntialiasedTanh::setDrive(float drive)
 {
+    if (std::isnan(drive)) return;
     drive_ = std::max(1.0f, drive);
 }
 

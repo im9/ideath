@@ -1,4 +1,5 @@
 #include <ideath/AllpassFilter.h>
+#include "NonFinite.h"
 #include <algorithm>
 
 namespace ideath {
@@ -14,8 +15,8 @@ AllpassFilter::AllpassFilter()
 
 void AllpassFilter::prepare(float sampleRate, float maxDelaySec)
 {
-    sampleRate_       = sampleRate;
-    maxDelaySamples_  = std::max(1, static_cast<int>(maxDelaySec * sampleRate));
+    sampleRate_       = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    maxDelaySamples_  = std::max(1, static_cast<int>(detail::bufferSamples(maxDelaySec, sampleRate_)));
     bufferSize_       = maxDelaySamples_;
     buffer_.assign(static_cast<size_t>(bufferSize_), 0.0f);
     writePos_         = 0;
@@ -31,12 +32,16 @@ void AllpassFilter::reset()
 
 void AllpassFilter::setDelay(float delaySec)
 {
-    const int requested = static_cast<int>(delaySec * sampleRate_);
-    delaySamples_ = std::clamp(requested, 1, maxDelaySamples_);
+    if (std::isnan(delaySec)) return;
+    // Clamped while still a float: an inf or huge delay must not reach the cast.
+    const float requested = std::clamp(delaySec * sampleRate_, 1.0f,
+                                       static_cast<float>(maxDelaySamples_));
+    delaySamples_ = std::clamp(static_cast<int>(requested), 1, maxDelaySamples_);
 }
 
 void AllpassFilter::setFeedback(float g)
 {
+    if (std::isnan(g)) return;
     g_ = std::clamp(g, -0.99f, 0.99f);
 }
 
@@ -51,7 +56,8 @@ float AllpassFilter::process(float input)
     if (readPos < 0) readPos += bufferSize_;
 
     const float wDelayed = buffer_[static_cast<size_t>(readPos)];
-    const float wNow     = input + g_ * wDelayed;
+    // A non-finite sample is silence: it would otherwise recirculate.
+    const float wNow     = detail::finiteOrZero(input) + g_ * wDelayed;
     const float output   = -g_ * wNow + wDelayed;
 
     buffer_[static_cast<size_t>(writePos_)] = wNow + kAntiDenormal;

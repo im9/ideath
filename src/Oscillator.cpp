@@ -1,4 +1,5 @@
 #include <ideath/Oscillator.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -23,7 +24,7 @@ static float polyblep(float t, float dt)
 
 void Oscillator::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     reset();
 }
 
@@ -34,12 +35,15 @@ void Oscillator::reset()
 
 void Oscillator::setFrequency(float freqHz)
 {
+    if (std::isnan(freqHz)) return;
     freqHz = std::clamp(freqHz, 0.0f, sampleRate_ * 0.5f);
     phaseInc_ = freqHz / sampleRate_;
 }
 
 void Oscillator::nudgePhase(float delta)
 {
+    // inf − floor(inf) is NaN, which the phase would keep.
+    if (!std::isfinite(delta)) return;
     phase_ += delta;
     phase_ -= std::floor(phase_);
 }

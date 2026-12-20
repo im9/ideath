@@ -1,4 +1,5 @@
 #include <ideath/HarmonicWavetable.h>
+#include "NonFinite.h"
 #include <cmath>
 #include <algorithm>
 #include <vector>
@@ -73,7 +74,7 @@ const float* sharedTables()
 
 void HarmonicWavetable::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     tables_ = sharedTables();
     reset();
 }
@@ -85,11 +86,13 @@ void HarmonicWavetable::reset()
 
 void HarmonicWavetable::setMorphPosition(float pos)
 {
+    if (std::isnan(pos)) return;
     morphPos_ = std::clamp(pos, 0.0f, 1.0f);
 }
 
 void HarmonicWavetable::setFrequency(float freqHz)
 {
+    if (std::isnan(freqHz)) return;
     freqHz = std::clamp(freqHz, 0.0f, sampleRate_ * 0.45f);
     phaseInc_ = freqHz / sampleRate_;
 }

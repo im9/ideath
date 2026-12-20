@@ -430,3 +430,75 @@ TEST_CASE("LowPassGateVoice: parameter clamping", "[lpgvoice]")
         REQUIRE(std::fabs(out) <= 1.3f);
     }
 }
+
+TEST_CASE("LowPassGate: a softer re-trigger lets the envelope keep falling", "[lpg]")
+{
+    // At 0.92 of the peak, trigger(0.3) cannot charge the cell: the next
+    // sample is one decay step on, e · exp(−1/(0.6 s · sr)) at damping 1
+    // (instead of snapping to 0.3).  1e−6: rounding of one float multiply
+    // and of the coefficient (≈ 1e−7 each).
+    LowPassGate g;
+    g.prepare(kSR);
+    g.setDamping(1.0f);
+    g.trigger(1.0f);
+    for (int n = 0; n < static_cast<int>(kSR * 0.05f); ++n)
+        (void)g.process(1.0f);
+    const float e0 = g.getEnvelope();
+    g.trigger(0.3f);
+    (void)g.process(1.0f);
+    REQUIRE_THAT(g.getEnvelope(),
+                 WithinAbs(e0 * std::exp(-1.0f / (LowPassGate::kMaxFallSec * kSR)), 1e-6f));
+
+    // trigger(0) is ignored: an attack in progress keeps rising.
+    LowPassGate h;
+    h.prepare(kSR);
+    h.trigger(1.0f);
+    for (int n = 0; n < 10; ++n) (void)h.process(1.0f);
+    const float a0 = h.getEnvelope();
+    h.trigger(0.0f);
+    (void)h.process(1.0f);
+    REQUIRE(h.getEnvelope() > a0);
+}
+
+TEST_CASE("LowPassGate: a default-constructed instance runs as one prepared at 44.1 kHz", "[lpg]")
+{
+    // The constructor prepares at 44.1 kHz with the default sizes, so an
+    // instance used before its own prepare() is bit-identical to one
+    // prepared there (before, its buffers were empty and the first
+    // process() read out of bounds or stayed silent).
+    LowPassGate a;
+    LowPassGate b;
+    b.prepare(kSR);
+    for (LowPassGate* q : { &a, &b })
+    {
+        auto& p = *q;
+        p.trigger(1.0f);
+    }
+    for (int i = 0; i < 4096; ++i)
+    {
+        const float x = std::sin(0.05f * static_cast<float>(i));
+        auto run = [x](auto& p) { return p.process(x); };
+        REQUIRE(run(a) == run(b));
+    }
+}
+
+TEST_CASE("LowPassGateVoice: a default-constructed instance runs as one prepared at 44.1 kHz", "[lpgvoice]")
+{
+    // The constructor prepares at 44.1 kHz with the default sizes, so an
+    // instance used before its own prepare() is bit-identical to one
+    // prepared there (before, its buffers were empty and the first
+    // process() read out of bounds or stayed silent).
+    LowPassGateVoice a;
+    LowPassGateVoice b;
+    b.prepare(kSR);
+    for (LowPassGateVoice* q : { &a, &b })
+    {
+        auto& p = *q;
+        p.ping(1.0f);
+    }
+    for (int i = 0; i < 4096; ++i)
+    {
+        auto run = [](auto& p) { return p.process(); };
+        REQUIRE(run(a) == run(b));
+    }
+}

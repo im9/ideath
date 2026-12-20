@@ -205,3 +205,25 @@ TEST_CASE("Noise: seed diversity — several seeds produce distinct means", "[no
         for (int j = i + 1; j < 5; ++j)
             REQUIRE(means[i] != means[j]);
 }
+
+TEST_CASE("Noise: seed 0 does not lock the generator", "[noise]")
+{
+    // xorshift32 maps state 0 to 0, which would output −1 forever.  Seed 0
+    // starts from a non-zero state: the state never becomes 0 and the
+    // output takes more than one value.
+    ideath::Noise n(0u);
+    const float first = n.process();
+    bool varied = false;
+    for (int i = 0; i < 1000; ++i)
+    {
+        varied = varied || n.process() != first;
+        REQUIRE(n.getState() != 0u);
+    }
+    REQUIRE(varied);
+
+    // reset(0) starts from the same state as the constructor.
+    ideath::Noise a(0u), b(7u);
+    b.reset(0u);
+    for (int i = 0; i < 100; ++i)
+        REQUIRE(a.process() == b.process());
+}

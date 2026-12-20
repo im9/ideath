@@ -1,4 +1,5 @@
 #include <ideath/LowPassGate.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -6,7 +7,7 @@ namespace ideath {
 
 void LowPassGate::prepare(float sampleRate)
 {
-    sampleRate_ = (sampleRate > 0.0f) ? sampleRate : 44100.0f;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     // Biquad is sample-rate-free at construction — coefficients are
     // recomputed per-sample via setLowpass(freq, q, sr) inside process().
     recomputeCoefs();
@@ -23,25 +24,31 @@ void LowPassGate::reset()
 
 void LowPassGate::setDamping(float d)
 {
+    if (std::isnan(d)) return;
     damping_ = std::clamp(d, 0.0f, 1.0f);
     recomputeCoefs();
 }
 
 void LowPassGate::setBrightness(float b)
 {
+    if (std::isnan(b)) return;
     brightness_ = std::clamp(b, 0.0f, 1.0f);
     recomputeCutoffPeakLog();
 }
 
 void LowPassGate::trigger(float velocity)
 {
-    triggerLevel_ = std::clamp(velocity, 0.0f, 1.0f);
-    if (triggerLevel_ <= 0.0f)
+    if (std::isnan(velocity)) return;
+    const float level = std::clamp(velocity, 0.0f, 1.0f);
+    if (level <= 0.0f)
         return;
-    // Re-triggering during decay simply restarts attack from the current
-    // envelope level (no jump, no click).  Matches the AdsrEnvelope
-    // retrigger convention in the rest of the library.
-    stage_ = Stage::Attack;
+    triggerLevel_ = level;
+    // Re-triggering while ringing restarts the attack from the current
+    // envelope level (no jump, no click), as AdsrEnvelope retriggers.  A
+    // pulse below the current level cannot charge the cell further: the
+    // envelope keeps falling from where it is instead of stepping down to
+    // the new peak.
+    stage_ = envelope_ < level ? Stage::Attack : Stage::Decay;
 }
 
 void LowPassGate::recomputeCoefs()
@@ -88,7 +95,7 @@ float LowPassGate::process(float carrier)
         case Stage::Decay:
         {
             envelope_ *= decayCoef_;
-            if (envelope_ < kSilenceThreshold)
+            if (!(envelope_ >= kSilenceThreshold)) // a NaN level flushes too
             {
                 // Flush-to-zero (matches DecayEnvelope / AdsrEnvelope pattern).
                 envelope_ = 0.0f;

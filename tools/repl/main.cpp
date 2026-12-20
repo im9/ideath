@@ -14,6 +14,7 @@
 #include <mutex>
 #include <thread>
 #include <chrono>
+#include <cmath>
 
 static ideath::repl::TrackManager g_tracks;
 static ideath::repl::WsServer g_wsServer(7778);
@@ -143,9 +144,14 @@ static void audioCallback(ma_device* /*device*/, void* output, const void* /*inp
     }
 }
 
+/// A number, or `fallback` for anything else ("nan" and "inf" included).
 static float parseFloat(const std::string& s, float fallback)
 {
-    try { return std::stof(s); }
+    try
+    {
+        const float v = std::stof(s);
+        return std::isfinite(v) ? v : fallback;
+    }
     catch (...) { return fallback; }
 }
 

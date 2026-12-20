@@ -1899,3 +1899,24 @@ TEST_CASE("KarplusStrong: exciter tone has no step at 0.5", "[karplus][tone][bou
         REQUIRE(maxDiff < 0.002f);
     }
 }
+
+TEST_CASE("KarplusStrong: a default-constructed instance runs as one prepared at 44.1 kHz", "[karplus]")
+{
+    // The constructor prepares at 44.1 kHz with the default sizes, so an
+    // instance used before its own prepare() is bit-identical to one
+    // prepared there (before, its buffers were empty and the first
+    // process() read out of bounds or stayed silent).
+    ideath::KarplusStrong a;
+    ideath::KarplusStrong b;
+    b.prepare(kSampleRate);
+    for (ideath::KarplusStrong* q : { &a, &b })
+    {
+        auto& p = *q;
+        p.pluck();
+    }
+    for (int i = 0; i < 4096; ++i)
+    {
+        auto run = [](auto& p) { return p.process(); };
+        REQUIRE(run(a) == run(b));
+    }
+}

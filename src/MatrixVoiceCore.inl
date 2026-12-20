@@ -2,6 +2,7 @@
 // voice built on it (MatrixFM.cpp, MatrixSynth.cpp), which then
 // instantiates it for its own operator counts.  Not a public header.
 #include <ideath/MatrixVoiceCore.h>
+#include "NonFinite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -38,7 +39,7 @@ MatrixVoiceCore<N, D>::MatrixVoiceCore()
 template <int N, class D>
 void MatrixVoiceCore<N, D>::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = sanitizeSampleRate(sampleRate, sampleRate_);
     baseFreq_ = std::clamp(baseFreq_, 0.0f, 0.45f * sampleRate_);
     factor_ = wantOversampling_ ? 2 : 1;
     applyRate();
@@ -103,6 +104,7 @@ void MatrixVoiceCore<N, D>::reset()
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setFrequency(float hz)
 {
+    if (std::isnan(hz)) return;
     const float f = std::clamp(hz, 0.0f, 0.45f * sampleRate_);
     if (freqGlideSamples_ == 0)
     {
@@ -136,6 +138,7 @@ void MatrixVoiceCore<N, D>::setFrequency(float hz)
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setFrequencyGlideTime(float seconds)
 {
+    if (std::isnan(seconds)) return;
     freqGlideSeconds_ = std::clamp(seconds, 0.0f, kMaxGlideSeconds);
     freqGlideSamples_ = freqGlideSeconds_ > 0.0f
                             ? std::max(1, static_cast<int>(std::lround(freqGlideSeconds_ * rate_)))
@@ -145,6 +148,7 @@ void MatrixVoiceCore<N, D>::setFrequencyGlideTime(float seconds)
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setGlideTime(float seconds)
 {
+    if (std::isnan(seconds)) return;
     glideSeconds_ = std::clamp(seconds, 0.0f, kMaxGlideSeconds);
     glideSamples_ = std::max(1, static_cast<int>(std::lround(glideSeconds_ * rate_)));
 }
@@ -254,6 +258,7 @@ bool MatrixVoiceCore<N, D>::heard() const
 template <int N, class D>
 void MatrixVoiceCore<N, D>::noteOn(float velocity)
 {
+    if (std::isnan(velocity)) return;
     pendingVelocity_ = std::clamp(velocity, 0.0f, 1.0f);
     pendingGate_ = -1;
     offCountdown_ = -1;
@@ -374,7 +379,7 @@ void MatrixVoiceCore<N, D>::landRouting()
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setModulationTarget(int src, int dst, float value)
 {
-    if (!valid(src) || !valid(dst)) return;
+    if (!valid(src) || !valid(dst) || std::isnan(value)) return;
     setGlide(mod_[src][dst], value);
 }
 
@@ -387,7 +392,7 @@ float MatrixVoiceCore<N, D>::getModulationTarget(int src, int dst) const
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setOutput(int op, float amount)
 {
-    if (!valid(op)) return;
+    if (!valid(op) || std::isnan(amount)) return;
     setGlide(out_[op], std::clamp(amount, 0.0f, 1.0f));
     updateRouting();
 }
@@ -403,7 +408,7 @@ float MatrixVoiceCore<N, D>::getOutput(int op) const
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setRatio(int op, float ratio)
 {
-    if (!valid(op)) return;
+    if (!valid(op) || std::isnan(ratio)) return;
     const float r = std::clamp(ratio, kMinRatio, kMaxRatio);
     if (r == ops_[op].ratio) return;
     ops_[op].ratio = r;
@@ -413,7 +418,7 @@ void MatrixVoiceCore<N, D>::setRatio(int op, float ratio)
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setDetune(int op, float cents)
 {
-    if (!valid(op)) return;
+    if (!valid(op) || std::isnan(cents)) return;
     const float c = std::clamp(cents, -kMaxDetuneCents, kMaxDetuneCents);
     if (c == ops_[op].detuneCents) return;
     ops_[op].detuneCents = c;
@@ -423,7 +428,7 @@ void MatrixVoiceCore<N, D>::setDetune(int op, float cents)
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setLevel(int op, float level)
 {
-    if (!valid(op)) return;
+    if (!valid(op) || std::isnan(level)) return;
     setGlide(level_[op], std::clamp(level, 0.0f, 1.0f));
     updateRouting();
 }
@@ -431,7 +436,7 @@ void MatrixVoiceCore<N, D>::setLevel(int op, float level)
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setAttack(int op, float seconds)
 {
-    if (!valid(op)) return;
+    if (!valid(op) || std::isnan(seconds)) return;
     ops_[op].attack = std::clamp(seconds, 0.0f, kMaxEnvelopeSeconds);
     ops_[op].env.setAttack(ops_[op].attack);
 }
@@ -439,7 +444,7 @@ void MatrixVoiceCore<N, D>::setAttack(int op, float seconds)
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setDecay(int op, float seconds)
 {
-    if (!valid(op)) return;
+    if (!valid(op) || std::isnan(seconds)) return;
     ops_[op].decay = std::clamp(seconds, 0.0f, kMaxEnvelopeSeconds);
     ops_[op].env.setDecay(ops_[op].decay);
 }
@@ -447,7 +452,7 @@ void MatrixVoiceCore<N, D>::setDecay(int op, float seconds)
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setSustain(int op, float level)
 {
-    if (!valid(op)) return;
+    if (!valid(op) || std::isnan(level)) return;
     ops_[op].sustain = std::clamp(level, 0.0f, 1.0f);
     ops_[op].env.setSustain(ops_[op].sustain);
 }
@@ -455,7 +460,7 @@ void MatrixVoiceCore<N, D>::setSustain(int op, float level)
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setRelease(int op, float seconds)
 {
-    if (!valid(op)) return;
+    if (!valid(op) || std::isnan(seconds)) return;
     ops_[op].release = std::clamp(seconds, 0.0f, kMaxEnvelopeSeconds);
     ops_[op].env.setRelease(ops_[op].release);
 }
@@ -463,7 +468,7 @@ void MatrixVoiceCore<N, D>::setRelease(int op, float seconds)
 template <int N, class D>
 void MatrixVoiceCore<N, D>::setVelocitySensitivity(int op, float sens)
 {
-    if (!valid(op)) return;
+    if (!valid(op) || std::isnan(sens)) return;
     ops_[op].velSens = std::clamp(sens, 0.0f, 1.0f);
     // Takes effect at the next note start (a jump mid-note would step).
     if (!isActive()) updateVelocityFactors();
@@ -574,7 +579,9 @@ float MatrixVoiceCore<N, D>::renderSample()
     {
         Operator& op = ops_[i];
         op.y2 = op.y1;
-        op.y1 = y[i];
+        // Every operator reads every y, so a non-finite one would spread to
+        // all of them and feed itself (0 · NaN is NaN even on a zero edge).
+        op.y1 = finiteOrZero(y[i]);
         sum += out_[i].value * y[i];
         weights += out_[i].value;
     }

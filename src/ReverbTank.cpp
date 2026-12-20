@@ -1,4 +1,5 @@
 #include <ideath/ReverbTank.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -129,7 +130,8 @@ ReverbTank::ReverbTank()
 
 void ReverbTank::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    sampleRate = sampleRate_;
     const float scale = sampleRate / 48000.0f;
     const int modHeadroom = static_cast<int>(std::ceil(kMaxModSec * sampleRate)) + 4;
 
@@ -284,6 +286,7 @@ float ReverbTank::ModDiffuser::process(float x)
 
 void ReverbTank::setDecay(float t60Seconds)
 {
+    if (std::isnan(t60Seconds)) return;
     const float t = std::clamp(t60Seconds, kMinT60, kMaxT60);
     if (t == t60_)
         return;
@@ -293,6 +296,7 @@ void ReverbTank::setDecay(float t60Seconds)
 
 void ReverbTank::setDamp(float damp)
 {
+    if (std::isnan(damp)) return;
     const float d = std::clamp(damp, 0.0f, 1.0f);
     if (d == damp_)
         return;
@@ -302,12 +306,14 @@ void ReverbTank::setDamp(float damp)
 
 void ReverbTank::setModDepth(float depth)
 {
+    if (std::isnan(depth)) return;
     modDepth_ = std::clamp(depth, 0.0f, 1.0f);
     modSamples_ = modDepth_ * kMaxModSec * sampleRate_;
 }
 
 void ReverbTank::setModRate(float rateHz)
 {
+    if (std::isnan(rateHz)) return;
     modRate_ = std::clamp(rateHz, 0.05f, 5.0f);
     // Only the step changes; the phasors keep their phase (no jump).
     const double w1 = 6.283185307179586 * modRate_ / sampleRate_;
@@ -384,6 +390,9 @@ float ReverbTank::readLine(Line& line, float delay)
 
 std::pair<float, float> ReverbTank::process(float input)
 {
+    // A non-finite sample is silence: it would otherwise stay in the lines.
+    input = detail::finiteOrZero(input);
+
     // --- Freeze ramp ---
     // One position a ∈ [0, 1] moves the input gain (1 − a), each line's
     // gain ((1 − a)·g + a) and how much of the damping is mixed out

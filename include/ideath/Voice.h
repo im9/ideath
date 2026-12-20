@@ -37,7 +37,7 @@ public:
     void setSource(Source src);
     Source getSource() const { return source_; }
 
-    /// Oscillator waveform morph: 0.0 = square, 1.0 = saw.
+    /// Oscillator waveform morph: 0.0 = square, 1.0 = saw. Clamped to [0, 1].
     void setOscWaveform(float wf);
 
     /// Load a wavetable (4-bit values 0-15).

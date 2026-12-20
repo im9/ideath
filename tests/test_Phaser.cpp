@@ -334,3 +334,46 @@ TEST_CASE("Phaser: reset clears internal state", "[phaser]")
         REQUIRE_THAT(out, WithinAbs(0.0f, 1e-6f));
     }
 }
+
+TEST_CASE("Phaser: full feedback builds DC up to its fixed point, below 2", "[phaser]")
+{
+    // At DC every allpass stage passes the signal unchanged (H(1) = 1), so
+    // with input 1, feedback 0.95 and mix 1 the output settles where
+    // y = 1 + tanh(0.95·y): 1.952174 (fixed-point iteration).  The loop
+    // gain at that point, 0.95·(1 − tanh²), is 0.09, so one second is far
+    // past convergence; 1e−4 covers float rounding of the tanh.  Every
+    // sample stays below 1 + 1 = 2.
+    ideath::Phaser p;
+    p.prepare(kSampleRate);
+    p.setFeedback(0.95f);
+    p.setMix(1.0f);
+    float y = 0.0f;
+    for (int i = 0; i < static_cast<int>(kSampleRate); ++i)
+    {
+        y = p.process(1.0f);
+        REQUIRE(std::fabs(y) < 2.0f);
+    }
+    REQUIRE_THAT(y, WithinAbs(1.952174f, 1e-4f));
+}
+
+TEST_CASE("Phaser: a default-constructed instance runs as one prepared at 44.1 kHz", "[phaser]")
+{
+    // The constructor prepares at 44.1 kHz with the default sizes, so an
+    // instance used before its own prepare() is bit-identical to one
+    // prepared there (before, its buffers were empty and the first
+    // process() read out of bounds or stayed silent).
+    ideath::Phaser a;
+    ideath::Phaser b;
+    b.prepare(kSampleRate);
+    for (ideath::Phaser* q : { &a, &b })
+    {
+        auto& p = *q;
+        
+    }
+    for (int i = 0; i < 4096; ++i)
+    {
+        const float x = std::sin(0.05f * static_cast<float>(i));
+        auto run = [x](auto& p) { return p.process(x); };
+        REQUIRE(run(a) == run(b));
+    }
+}

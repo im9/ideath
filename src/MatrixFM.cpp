@@ -22,6 +22,7 @@ BasicMatrixFM<N>::BasicMatrixFM()
 template <int N>
 void BasicMatrixFM<N>::setModulation(int src, int dst, float radians)
 {
+    if (std::isnan(radians)) return;
     this->setModulationTarget(src, dst, std::clamp(radians, 0.0f, this->kMaxModIndex));
 }
 

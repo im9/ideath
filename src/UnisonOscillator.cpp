@@ -1,4 +1,5 @@
 #include <ideath/UnisonOscillator.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -10,9 +11,12 @@ constexpr float kTwoPi = 6.28318530718f;
 
 void UnisonOscillator::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     for (int i = 0; i < kMaxVoices; ++i)
-        voices_[i].prepare(sampleRate);
+        voices_[i].prepare(sampleRate_);
+    // The voices keep their increments from the old rate: set their
+    // frequencies again (voices beyond the count get theirs when enabled).
+    updateFrequencies();
     reset();
 }
 
@@ -71,14 +75,18 @@ void UnisonOscillator::setVoiceCount(int count)
 
 void UnisonOscillator::setFrequency(float freqHz)
 {
+    if (std::isnan(freqHz)) return;
     frequency_ = std::clamp(freqHz, 0.0f, sampleRate_ * 0.5f);
     updateFrequencies();
 }
 
 void UnisonOscillator::setDetune(float cents)
 {
-    // No upper bound — extreme detune is musically valid (wide stereo, dissonance).
-    const float clamped = std::max(0.0f, cents);
+    // Extreme detune is musically valid (wide stereo, dissonance), so the
+    // cap is only where the ratio would overflow (kMaxCents per side).  A
+    // non-finite detune is ignored: inf × the middle voice's 0 offset is NaN.
+    if (!std::isfinite(cents)) return;
+    const float clamped = std::clamp(cents, 0.0f, 2.0f * kMaxCents);
     // Unchanged → the per-voice frequencies are already current (drift, if
     // on, rewrites them every sample from baseVoiceFreq_; turning drift off
     // restores them).  Skips one pow per voice for callers that set the
@@ -91,7 +99,10 @@ void UnisonOscillator::setDetune(float cents)
 
 void UnisonOscillator::setDriftAmount(float cents)
 {
-    const float clamped = std::max(0.0f, cents);
+    // inf × sin(0) is NaN in the drift ratio, so a non-finite amount is
+    // ignored; finite ones stop at kMaxCents, where the ratio is still finite.
+    if (!std::isfinite(cents)) return;
+    const float clamped = std::clamp(cents, 0.0f, kMaxCents);
     if (clamped == driftAmountCents_)
         return;
     const bool wasOn = driftAmountCents_ > 0.0f;
@@ -113,6 +124,8 @@ void UnisonOscillator::setDriftAmount(float cents)
 
 void UnisonOscillator::setDriftRate(float hz)
 {
+    // No upper bound, and an inf increment makes the drift phase NaN.
+    if (!std::isfinite(hz)) return;
     driftRateHz_ = std::max(0.0f, hz);
     static constexpr float kRateJitter[kMaxVoices] = {
         1.000f, 1.137f, 0.872f, 1.241f, 0.913f, 1.078f, 0.955f, 1.193f,
@@ -149,7 +162,9 @@ void UnisonOscillator::updateFrequencies()
         float t = static_cast<float>(i) / static_cast<float>(voiceCount_ - 1); // 0..1
         float offsetCents = detuneCents_ * (t - 0.5f); // -half..+half
         float ratio = std::pow(2.0f, offsetCents / 1200.0f);
-        baseVoiceFreq_[i] = frequency_ * ratio;
+        // Capped at Nyquist, where the voice clamps anyway: a detune near
+        // 2 · kMaxCents would otherwise leave inf here (ratio up to 2^127).
+        baseVoiceFreq_[i] = std::min(frequency_ * ratio, sampleRate_ * 0.5f);
         voices_[i].setFrequency(baseVoiceFreq_[i]);
     }
 }

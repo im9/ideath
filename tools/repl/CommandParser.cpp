@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <random>
 
 namespace ideath { namespace repl {
@@ -25,9 +26,15 @@ static std::vector<std::string> tokenize(const std::string& line)
     return tokens;
 }
 
+/// A number, or `fallback` for anything else.  "nan" and "inf" parse as
+/// floats but are not settings: they get the fallback too.
 static float parseFloat(const std::string& s, float fallback)
 {
-    try { return std::stof(s); }
+    try
+    {
+        const float v = std::stof(s);
+        return std::isfinite(v) ? v : fallback;
+    }
     catch (...) { return fallback; }
 }
 
@@ -36,10 +43,19 @@ static float parseRatio(const std::string& s, float fallback)
 {
     const auto slash = s.find('/');
     if (slash == std::string::npos) return parseFloat(s, fallback);
-    const float num = parseFloat(s.substr(0, slash), 0.0f);
-    const float den = parseFloat(s.substr(slash + 1), 0.0f);
-    return den > 0.0f ? num / den : fallback;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float num = parseFloat(s.substr(0, slash), nan);
+    const float den = parseFloat(s.substr(slash + 1), nan);
+    const float ratio = num / den;
+    return den > 0.0f && std::isfinite(ratio) ? ratio : fallback;
 }
+
+// Sequencer tempo range.  20 BPM is the floor `seq <notes> [bpm]` already
+// used to tell a tempo from a note; 999 BPM (a step every 60 ms, 2649
+// samples at 44.1 kHz) is past any musical tempo.  Unclamped, `seq bpm 0`
+// made the engine's samples-per-step sr·60/0 = inf, converted to int.
+static constexpr float kMinBpm = 20.0f;
+static constexpr float kMaxBpm = 999.0f;
 
 static int parseInt(const std::string& s, int fallback)
 {
@@ -1527,7 +1543,7 @@ bool parseCommand(const std::string& line, SharedState& shared)
         {
             if (tokens.size() > 2)
             {
-                shared.seqStaging.bpm = parseFloat(tokens[2], 120.0f);
+                shared.seqStaging.bpm = std::clamp(parseFloat(tokens[2], 120.0f), kMinBpm, kMaxBpm);
                 shared.seqStaging.running = true;
                 shared.seqReady.store(true, std::memory_order_release);
                 std::cout << "BPM: " << shared.seqStaging.bpm << std::endl;
@@ -1627,9 +1643,9 @@ bool parseCommand(const std::string& line, SharedState& shared)
         if (lastIsNumber)
         {
             float val = parseFloat(lastTok, 0.0f);
-            if (val > 20.0f)
+            if (val > kMinBpm)
             {
-                bpm = val;
+                bpm = std::min(val, kMaxBpm);
                 noteEnd = tokens.size() - 1;
             }
         }
@@ -2076,7 +2092,7 @@ bool parseCommand(const std::string& line, SharedState& shared)
         }
         if (tokens.size() > 2 && tokens[1] == "bands")
         {
-            shared.staging.xoverBands = std::clamp(static_cast<int>(parseFloat(tokens[2], 3.0f)), 2, 3);
+            shared.staging.xoverBands = std::clamp(parseInt(tokens[2], 3), 2, 3);
         }
         else if (tokens.size() > 1)
         {

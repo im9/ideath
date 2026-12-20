@@ -1,4 +1,5 @@
 #include <ideath/KarplusStrong.h>
+#include "NonFinite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +13,7 @@ constexpr double kPiD = 3.14159265358979323846;
 
 void KarplusStrong::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
 
     // Size the delay line for the longest period we have to represent:
     //   max period = 1 / kMinFreq seconds. Add a 1-sample headroom so that
@@ -42,6 +43,7 @@ void KarplusStrong::reset()
 
 void KarplusStrong::setFrequency(float hz)
 {
+    if (std::isnan(hz)) return;
     // Clamp to the supported pitch range. The upper bound is well below
     // Nyquist (0.45 × sr) so the delay length stays >> 1 sample and linear
     // interpolation is meaningful.
@@ -59,6 +61,7 @@ void KarplusStrong::setFrequency(float hz)
 
 void KarplusStrong::setDecay(float seconds)
 {
+    if (std::isnan(seconds)) return;
     const float clamped = std::clamp(seconds, kMinDecay, kMaxDecay);
     if (clamped == decaySeconds_)
         return;
@@ -68,6 +71,7 @@ void KarplusStrong::setDecay(float seconds)
 
 void KarplusStrong::setDamping(float amount)
 {
+    if (std::isnan(amount)) return;
     const float clamped = std::clamp(amount, 0.0f, 1.0f);
     if (clamped == damping_)
         return;
@@ -78,11 +82,13 @@ void KarplusStrong::setDamping(float amount)
 
 void KarplusStrong::setExciter(float amount)
 {
+    if (std::isnan(amount)) return;
     exciterLevel_ = std::clamp(amount, 0.0f, 1.0f);
 }
 
 void KarplusStrong::setExciterTone(float tone)
 {
+    if (std::isnan(tone)) return;
     exciterTone_ = std::clamp(tone, 0.0f, 1.0f);
 }
 

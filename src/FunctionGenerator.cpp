@@ -1,4 +1,5 @@
 #include <ideath/FunctionGenerator.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -6,7 +7,7 @@ namespace ideath {
 
 void FunctionGenerator::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     // Recompute increments against the new sample rate without forcing the
     // user to re-call setRise/setFall.
     {
@@ -32,6 +33,7 @@ void FunctionGenerator::reset()
 
 void FunctionGenerator::setRise(float seconds)
 {
+    if (std::isnan(seconds)) return;
     riseTime_ = std::clamp(seconds, kMinTime, kMaxRise);
     const float s = std::max(1.0f, riseTime_ * sampleRate_);
     phaseIncRise_ = 1.0f / s;
@@ -39,6 +41,7 @@ void FunctionGenerator::setRise(float seconds)
 
 void FunctionGenerator::setFall(float seconds)
 {
+    if (std::isnan(seconds)) return;
     fallTime_ = std::clamp(seconds, kMinTime, kMaxFall);
     const float s = std::max(1.0f, fallTime_ * sampleRate_);
     phaseIncFall_ = 1.0f / s;
@@ -46,6 +49,7 @@ void FunctionGenerator::setFall(float seconds)
 
 void FunctionGenerator::setCurve(float curve)
 {
+    if (std::isnan(curve)) return;
     curve_ = std::clamp(curve, -1.0f, 1.0f);
     curveExponent_ = 1.0f + std::fabs(curve_) * kCurveK;
 }

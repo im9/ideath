@@ -20,6 +20,8 @@ public:
     void reset();
 
     // --- Note control ---
+    /// Pitch clamped to [0, sample rate], velocity to [0, 1]; a non-finite
+    /// pitch or velocity drops the note.
     void noteOn(float freqHz, float velocity = 1.0f);
     void noteOff();
     bool isActive() const;

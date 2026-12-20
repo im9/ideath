@@ -254,10 +254,7 @@ void AudioEngine::applyPendingState(SharedState& shared)
     if (shared.stopRequested.load(std::memory_order_acquire))
     {
         stopped_ = true;
-        env_.noteOff();
-        fm_.noteOff();
-        dxfm_.noteOff();
-        mfm_.noteOff();
+        releaseVoices();
         gainSmoother_.setTarget(0.0f);
         shared.stopRequested.store(false, std::memory_order_release);
     }
@@ -347,14 +344,7 @@ void AudioEngine::applyPendingState(SharedState& shared)
     if (noteOff != lastNoteOff_)
     {
         lastNoteOff_ = noteOff;
-        env_.noteOff();
-        fm_.noteOff();
-        dxfm_.noteOff();
-        mfm_.noteOff();
-        // BowedString: release the bow on note-off; loop rings out under
-        // damping-controlled decay.
-        if (params_.source == SourceType::Bowed)
-            bowed_.setBowVelocity(0.0f);
+        releaseVoices();
     }
 
     // --- Sequencer ---
@@ -407,6 +397,10 @@ void AudioEngine::applyPendingState(SharedState& shared)
                     pluckKarplus(freq);
                 if (params_.source == SourceType::Modal)
                     modal_.strike(seqVelocity_);
+                if (params_.source == SourceType::Bowed)
+                    bowed_.setBowVelocity(params_.bowedVelocity);
+                if (params_.source == SourceType::Ping)
+                    ping_.ping(seqVelocity_);
                 seqGateOpen_ = true;
             }
         }
@@ -415,14 +409,26 @@ void AudioEngine::applyPendingState(SharedState& shared)
             seq_.running = false;
             if (seqGateOpen_)
             {
-                env_.noteOff();
-                fm_.noteOff();
-                dxfm_.noteOff();
-                mfm_.noteOff();
+                releaseVoices();
                 seqGateOpen_ = false;
             }
         }
     }
+}
+
+// Every note-off path (key release, stop, sequencer gate-off, rest and
+// stop) goes through here, so a source with a release of its own is
+// released on all of them.  The BowedString's loop rings out under its
+// damping once the bow lifts; the LowPassGateVoice has no note-off (its
+// decay is the gate).
+void AudioEngine::releaseVoices()
+{
+    env_.noteOff();
+    fm_.noteOff();
+    dxfm_.noteOff();
+    mfm_.noteOff();
+    if (params_.source == SourceType::Bowed)
+        bowed_.setBowVelocity(0.0f);
 }
 
 void AudioEngine::pluckKarplus(float freq)
@@ -442,10 +448,7 @@ void AudioEngine::advanceSequencer()
     // Gate off at gate percent of step
     if (seqGateOpen_ && seqSampleCounter_ >= seqGateSamples_)
     {
-        env_.noteOff();
-        fm_.noteOff();
-        dxfm_.noteOff();
-        mfm_.noteOff();
+        releaseVoices();
         // When envelope is on, the ADSR release handles the fade —
         // don't ramp gain to avoid direction-change clicks.
         // When envelope is off, the gain smoother is the only amplitude
@@ -502,15 +505,16 @@ void AudioEngine::advanceSequencer()
             pluckKarplus(freq);
         if (params_.source == SourceType::Modal)
             modal_.strike(seqVelocity_);
+        if (params_.source == SourceType::Bowed)
+            bowed_.setBowVelocity(params_.bowedVelocity);
+        if (params_.source == SourceType::Ping)
+            ping_.ping(seqVelocity_);
         seqGateOpen_ = true;
     }
     else
     {
         // Rest: let envelope release naturally
-        env_.noteOff();
-        fm_.noteOff();
-        dxfm_.noteOff();
-        mfm_.noteOff();
+        releaseVoices();
         if (!params_.envelopeEnabled)
             gainSmoother_.setTarget(0.0f);
         seqGateOpen_ = false;

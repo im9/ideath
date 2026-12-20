@@ -60,7 +60,9 @@ namespace ideath {
 class BowedString
 {
 public:
-    BowedString() = default;
+    /// Prepared at 44.1 kHz (and the default sizes), so an instance is
+    /// usable before its own prepare().
+    BowedString() { prepare(44100.0f); }
 
     /// Allocate the delay buffers (sized for the lowest supported pitch).
     void prepare(float sampleRate);

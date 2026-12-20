@@ -1,4 +1,5 @@
 #include <ideath/ModalResonator.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -30,7 +31,7 @@ ModalResonator::ModalResonator()
 
 void ModalResonator::prepare(float sampleRate)
 {
-    sampleRate_ = (sampleRate > 0.0f) ? sampleRate : 44100.0f;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
 
     excEnv_.prepare(sampleRate_);
     excEnv_.setDecay(kExcitationDecay);
@@ -48,6 +49,7 @@ void ModalResonator::reset()
 
 void ModalResonator::setFundamental(float hz)
 {
+    if (std::isnan(hz)) return;
     // Clamp to [10, sr*0.45] per CLAUDE.md parameter-clamping convention.
     const float clamped = std::clamp(hz, 10.0f, sampleRate_ * 0.45f);
     // Skip the 16-BP coefficient recompute when fundamental hasn't actually
@@ -67,7 +69,7 @@ void ModalResonator::setPartialCount(int n)
 
 void ModalResonator::setPartialRatio(int idx, float ratio)
 {
-    if (idx < 0 || idx >= kMaxPartials)
+    if (idx < 0 || idx >= kMaxPartials || std::isnan(ratio))
         return;
     // Ratio floor 0.01: ratios approaching 0 push the partial below 10 Hz
     // (the BP sanitiser's own floor), which is musically uninteresting and
@@ -86,7 +88,7 @@ void ModalResonator::setPartialRatio(int idx, float ratio)
 
 void ModalResonator::setPartialDecay(int idx, float seconds)
 {
-    if (idx < 0 || idx >= kMaxPartials)
+    if (idx < 0 || idx >= kMaxPartials || std::isnan(seconds))
         return;
     // 1 ms floor / 30 s ceiling — see header comment.
     const float clamped = std::clamp(seconds, 0.001f, 30.0f);
@@ -100,7 +102,7 @@ void ModalResonator::setPartialDecay(int idx, float seconds)
 
 void ModalResonator::setPartialGain(int idx, float gain)
 {
-    if (idx < 0 || idx >= kMaxPartials)
+    if (idx < 0 || idx >= kMaxPartials || std::isnan(gain))
         return;
     // Clamp to [0, 4] — see header comment for the ceiling derivation.
     gain_[idx] = std::clamp(gain, 0.0f, 4.0f);
@@ -108,6 +110,7 @@ void ModalResonator::setPartialGain(int idx, float gain)
 
 void ModalResonator::setInharmonicity(float amount)
 {
+    if (std::isnan(amount)) return;
     const float clamped = std::clamp(amount, 0.0f, 1.0f);
     if (clamped == inharmonicity_)
         return;
@@ -117,6 +120,7 @@ void ModalResonator::setInharmonicity(float amount)
 
 void ModalResonator::strike(float velocity)
 {
+    if (std::isnan(velocity)) return;
     velocity = std::clamp(velocity, 0.0f, 1.0f);
     if (velocity <= 0.0f)
         return;

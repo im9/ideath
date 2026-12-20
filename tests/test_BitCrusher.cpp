@@ -450,3 +450,27 @@ TEST_CASE("BitCrusher: 10-second stability at aggressive settings", "[bitcrusher
         REQUIRE((output == -1.0f || output == -0.5f || output == 0.0f || output == 0.5f));
     }
 }
+
+TEST_CASE("BitCrusher: a NaN caught by the sample-and-hold is not held", "[bitcrusher]")
+{
+    // 1 kHz at 48 kHz holds each sample for 48 samples.  NaN on samples
+    // 40–59 spans the capture at sample 47 or 48.  Held as captured, the
+    // NaN would repeat until the next capture (36 NaN outputs after the
+    // input is valid again); it is held as 0, so every output from the
+    // first valid input on is finite.
+    ideath::BitCrusher b;
+    b.prepare(48000.0f);
+    b.setBitDepth(8);
+    b.setDownsampleRate(1000.0f);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    for (int i = 0; i < 200; ++i)
+    {
+        const bool bad = i >= 40 && i < 60;
+        const float y = b.process(bad ? nan : 0.5f);
+        if (!bad)
+        {
+            INFO("sample " << i);
+            REQUIRE(std::isfinite(y));
+        }
+    }
+}

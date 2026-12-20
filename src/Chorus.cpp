@@ -1,4 +1,5 @@
 #include <ideath/Chorus.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -25,7 +26,7 @@ static constexpr float kMaxDepthMs   = 15.0f;
 
 void Chorus::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
 
     bufferSize_ = static_cast<int>(kMaxDelaySec * sampleRate_) + 4;
     buffer_.assign(static_cast<size_t>(bufferSize_), 0.0f);
@@ -36,7 +37,7 @@ void Chorus::prepare(float sampleRate)
     // Re-derive dependent samples-domain params from stored SI-unit values,
     // in case setters were called before prepare() with a different sr.
     setRate(rateHz_);
-    setDepth(depthSamples_ / sampleRate_ * 1000.0f);
+    setDepth(depthMs_);
 
     reset();
 }
@@ -58,28 +59,33 @@ void Chorus::setRate(float hz)
     // Clamp to a musically useful LFO range.  Upper bound of 20 Hz keeps the
     // modulation firmly sub-audio (higher rates start producing audible
     // sidebands rather than "wobble").
+    if (std::isnan(hz)) return;
     rateHz_   = std::clamp(hz, 0.01f, 20.0f);
     phaseInc_ = rateHz_ / sampleRate_;
 }
 
 void Chorus::setDepth(float milliseconds)
 {
-    const float ms = std::clamp(milliseconds, 0.0f, kMaxDepthMs);
-    depthSamples_  = ms * 0.001f * sampleRate_;
+    if (std::isnan(milliseconds)) return;
+    depthMs_      = std::clamp(milliseconds, 0.0f, kMaxDepthMs);
+    depthSamples_ = depthMs_ * 0.001f * sampleRate_;
 }
 
 void Chorus::setSpread(float amount)
 {
+    if (std::isnan(amount)) return;
     spread_ = std::clamp(amount, 0.0f, 1.0f);
 }
 
 void Chorus::setFeedback(float amount)
 {
+    if (std::isnan(amount)) return;
     feedback_ = std::clamp(amount, -0.9f, 0.9f);
 }
 
 void Chorus::setMix(float wet)
 {
+    if (std::isnan(wet)) return;
     mix_ = std::clamp(wet, 0.0f, 1.0f);
 }
 
@@ -124,6 +130,10 @@ float Chorus::voiceDelay(int i) const
 
 float Chorus::processMono(float in)
 {
+    // A non-finite sample is silence: it would otherwise stay in the line,
+    // even at feedback 0 (0 · NaN = NaN).
+    in = detail::finiteOrZero(in);
+
     // Advance LFO first so the write and reads sample the same phase.
     phase_ += phaseInc_;
     phase_ -= std::floor(phase_);
@@ -148,6 +158,8 @@ float Chorus::processMono(float in)
 
 void Chorus::processStereo(float in, float& outL, float& outR)
 {
+    in = detail::finiteOrZero(in);
+
     // Advance LFO once per sample (same phase for both channels).
     phase_ += phaseInc_;
     phase_ -= std::floor(phase_);

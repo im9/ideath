@@ -1,13 +1,14 @@
 #include <ideath/FMSynth.h>
+#include "NonFinite.h"
 #include <algorithm>
 
 namespace ideath {
 
 void FMSynth::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     for (auto& op : ops_)
-        op.prepare(sampleRate);
+        op.prepare(sampleRate_);
     reset();
 }
 
@@ -19,8 +20,13 @@ void FMSynth::reset()
 
 void FMSynth::noteOn(float freqHz, float velocity)
 {
-    baseFreq_ = freqHz;
-    velocity_ = velocity;
+    // A note with a non-finite pitch or velocity is dropped.
+    if (!std::isfinite(freqHz) || !std::isfinite(velocity)) return;
+    // Capped at the sample rate, as DXFMSynth: above it every operator only
+    // aliases, and a finite pitch near FLT_MAX times a ratio of 16 would
+    // overflow the phase increment to inf (a NaN phase for the whole note).
+    baseFreq_ = std::clamp(freqHz, 0.0f, sampleRate_);
+    velocity_ = std::clamp(velocity, 0.0f, 1.0f);
     updatePhaseIncrements();
     for (auto& op : ops_)
     {
@@ -56,44 +62,44 @@ void FMSynth::setAlgorithm(int algo)
 
 void FMSynth::setRatio(int op, float ratio)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(ratio)) return;
     ops_[op].ratio = std::max(0.5f, std::min(ratio, 16.0f));
     updatePhaseIncrements();
 }
 
 void FMSynth::setLevel(int op, float level)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(level)) return;
     ops_[op].level = std::max(0.0f, std::min(level, 1.0f));
 }
 
 void FMSynth::setFeedback(int op, float amount)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(amount)) return;
     ops_[op].feedback = std::max(0.0f, std::min(amount, 1.0f));
 }
 
 void FMSynth::setAttack(int op, float seconds)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(seconds)) return;
     ops_[op].env.setAttack(seconds);
 }
 
 void FMSynth::setDecay(int op, float seconds)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(seconds)) return;
     ops_[op].env.setDecay(seconds);
 }
 
 void FMSynth::setSustain(int op, float level)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(level)) return;
     ops_[op].env.setSustain(level);
 }
 
 void FMSynth::setRelease(int op, float seconds)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(seconds)) return;
     ops_[op].env.setRelease(seconds);
 }
 

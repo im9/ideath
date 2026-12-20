@@ -1,4 +1,5 @@
 #include <ideath/Biquad.h>
+#include "NonFinite.h"
 #include <cmath>
 #include <algorithm>
 
@@ -6,10 +7,15 @@ namespace ideath {
 
 static constexpr float kAntiDenormal = 1e-25f;
 
-static void sanitizeParams(float& freqHz, float& q, float sampleRate)
+// False when an argument is NaN: the caller then keeps its coefficients.
+static bool sanitizeParams(float& freqHz, float& q, float& sampleRate)
 {
+    if (std::isnan(freqHz) || std::isnan(q) || std::isnan(sampleRate))
+        return false;
+    sampleRate = std::clamp(sampleRate, detail::kMinSampleRate, detail::kMaxSampleRate);
     freqHz = std::clamp(freqHz, 10.0f, sampleRate * 0.45f);
     q = std::max(q, 0.01f);
+    return true;
 }
 
 void Biquad::reset()
@@ -20,6 +26,7 @@ void Biquad::reset()
 
 float Biquad::process(float x)
 {
+    x = detail::finiteOrZero(x);
     const float y = b0_ * x + z1_;
     z1_ = b1_ * x - a1_ * y + z2_ + kAntiDenormal;
     z2_ = b2_ * x - a2_ * y;
@@ -28,6 +35,9 @@ float Biquad::process(float x)
 
 void Biquad::setCoefficients(float b0, float b1, float b2, float a1, float a2)
 {
+    if (!(std::isfinite(b0) && std::isfinite(b1) && std::isfinite(b2)
+          && std::isfinite(a1) && std::isfinite(a2)))
+        return;
     b0_ = b0;
     b1_ = b1;
     b2_ = b2;
@@ -40,7 +50,7 @@ void Biquad::setCoefficients(float b0, float b1, float b2, float a1, float a2)
 
 void Biquad::setLowpass(float freqHz, float q, float sampleRate)
 {
-    sanitizeParams(freqHz, q, sampleRate);
+    if (!sanitizeParams(freqHz, q, sampleRate)) return;
     const float w0 = 2.0f * static_cast<float>(M_PI) * freqHz / sampleRate;
     const float cosw0 = std::cos(w0);
     const float sinw0 = std::sin(w0);
@@ -56,7 +66,7 @@ void Biquad::setLowpass(float freqHz, float q, float sampleRate)
 
 void Biquad::setHighpass(float freqHz, float q, float sampleRate)
 {
-    sanitizeParams(freqHz, q, sampleRate);
+    if (!sanitizeParams(freqHz, q, sampleRate)) return;
     const float w0 = 2.0f * static_cast<float>(M_PI) * freqHz / sampleRate;
     const float cosw0 = std::cos(w0);
     const float sinw0 = std::sin(w0);
@@ -72,7 +82,7 @@ void Biquad::setHighpass(float freqHz, float q, float sampleRate)
 
 void Biquad::setBandpass(float freqHz, float q, float sampleRate)
 {
-    sanitizeParams(freqHz, q, sampleRate);
+    if (!sanitizeParams(freqHz, q, sampleRate)) return;
     const float w0 = 2.0f * static_cast<float>(M_PI) * freqHz / sampleRate;
     const float cosw0 = std::cos(w0);
     const float sinw0 = std::sin(w0);

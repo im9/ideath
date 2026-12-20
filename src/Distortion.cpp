@@ -1,4 +1,5 @@
 #include <ideath/Distortion.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -37,7 +38,8 @@ Distortion::Distortion()
 
 void Distortion::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    sampleRate = sampleRate_;
     shaper_.prepare(sampleRate);
     dc_.prepare(sampleRate, Waveshaper::kDcCornerHz);
     bloomAttack_ = onePoleCoeff(kBloomAttackSec, sampleRate);
@@ -76,6 +78,7 @@ void Distortion::setMode(Mode mode)
 
 void Distortion::setDrive(float db)
 {
+    if (std::isnan(db)) return;
     const float d = std::clamp(db, 0.0f, kMaxDriveDb);
     if (d == driveDb_)
         return;
@@ -85,6 +88,7 @@ void Distortion::setDrive(float db)
 
 void Distortion::setBias(float bias)
 {
+    if (std::isnan(bias)) return;
     const float b = std::clamp(bias, -1.0f, 1.0f);
     if (b == bias_)
         return;
@@ -96,6 +100,7 @@ void Distortion::setBias(float bias)
 
 void Distortion::setTight(float cornerHz, float amountDb)
 {
+    if (std::isnan(cornerHz) || std::isnan(amountDb)) return;
     const float a = std::clamp(amountDb, 0.0f, kMaxTightDb);
     if (cornerHz == tightHzRequested_ && a == tightDb_)
         return;
@@ -106,6 +111,7 @@ void Distortion::setTight(float cornerHz, float amountDb)
 
 void Distortion::setTone(float cornerHz)
 {
+    if (std::isnan(cornerHz)) return;
     if (cornerHz == toneHzRequested_)
         return;
     toneHzRequested_ = cornerHz;
@@ -114,11 +120,13 @@ void Distortion::setTone(float cornerHz)
 
 void Distortion::setBloom(float amount)
 {
+    if (std::isnan(amount)) return;
     bloom_ = std::clamp(amount, 0.0f, 1.0f);
 }
 
 void Distortion::setBloomRecovery(float seconds)
 {
+    if (std::isnan(seconds)) return;
     const float t = std::clamp(seconds, kMinBloomRecoverySec, kMaxBloomRecoverySec);
     if (t == bloomRecoverySec_)
         return;
@@ -128,17 +136,20 @@ void Distortion::setBloomRecovery(float seconds)
 
 void Distortion::setSag(float db)
 {
+    if (std::isnan(db)) return;
     sagDb_ = std::clamp(db, 0.0f, kMaxSagDb);
 }
 
 void Distortion::setStarve(float width)
 {
+    if (std::isnan(width)) return;
     starve_ = std::clamp(width, 0.0f, 1.0f);
     updateStarve();
 }
 
 void Distortion::setLevel(float db)
 {
+    if (std::isnan(db)) return;
     const float d = std::clamp(db, -kMaxLevelDb, kMaxLevelDb);
     if (d == levelDb_)
         return;
@@ -148,6 +159,7 @@ void Distortion::setLevel(float db)
 
 void Distortion::setMix(float mix)
 {
+    if (std::isnan(mix)) return;
     mix_ = std::clamp(mix, 0.0f, 1.0f);
 }
 
@@ -220,6 +232,10 @@ float Distortion::dryPath(float x)
 
 float Distortion::process(float input)
 {
+    // A non-finite sample is silence: it would otherwise stay in the
+    // filter, bloom and sag states.
+    input = detail::finiteOrZero(input);
+
     const float dry = dryPath(input);
 
     // Tight pre-shelf: y = x − k·lp(x).
@@ -240,13 +256,13 @@ float Distortion::process(float input)
     const float target = bloom_ * std::max(drive_ * shifted - clipPoint_, 0.0f);
     bloomShift_ += (target > bloomShift_ ? bloomAttack_ : bloomRelease_) * (target - bloomShift_);
     bloomShift_ = std::min(bloomShift_, kMaxBloomShift);
-    if (bloomShift_ < kFlushEnvelope)
+    if (!(bloomShift_ >= kFlushEnvelope)) // a NaN shift flushes too
         bloomShift_ = 0.0f;
 
     // Sag envelope of |c| (only while sag is on; it releases to 0 otherwise).
     const float level = sagDb_ > 0.0f ? std::min(std::fabs(c), 1.0f) : 0.0f;
     sagEnv_ += (level > sagEnv_ ? sagAttack_ : sagRelease_) * (level - sagEnv_);
-    if (sagEnv_ < kFlushEnvelope)
+    if (!(sagEnv_ >= kFlushEnvelope)) // a NaN envelope flushes too
         sagEnv_ = 0.0f;
 
     // Tight post-shelf: solve y = x·(1 − k·G) − k·(1 − G)·s for x.

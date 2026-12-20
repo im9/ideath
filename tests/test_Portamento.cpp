@@ -1,7 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/Portamento.h>
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 using Catch::Matchers::WithinAbs;
 
@@ -19,13 +21,14 @@ static constexpr float kSampleRate = 44100.0f;
 //   * At N = samples (first glide time), current reaches target (within the
 //     snap-to-target guard below) when distance < 1e−5.
 //
-// Snap guard (process()):
+// The value glides in double (relative spacing 2^−52, so coef · distance
+// stays far above half a spacing at every audio value), and the output is
+// its float.  Snap guards (process()):
 //     if (|target − current| < 1e-5) current = target;
-// Works cleanly when current is near 0 (small-magnitude ULP), but *fails to
-// fire* when converging toward a value near ±1 because the float increment
-// coef · distance becomes smaller than the local ULP (≈1.19e−7 at |x|=1)
-// before |distance| crosses the 1e-5 threshold. Observed plateau distance
-// for target=1, time=0.1 s: ≈ 2.63e-5, stable after ~10k samples.
+//     if (float(current) == target) current = target;
+// The first fires near 0 (no denormals); the second once the output already
+// rounds to the target, a jump of under half a float spacing.  Every glide
+// therefore ends exactly on its target and moves smoothly until then.
 //
 // These derivations determine the tolerance used in each assertion below.
 
@@ -50,16 +53,13 @@ TEST_CASE("Portamento: reaches target eventually", "[portamento]")
     port.setValue(0.0f);
     port.setTarget(1.0f);
 
-    // 500 ms = 5× glide time. Analytical distance = exp(−25) ≈ 1.4e−11,
-    // well below 1e−5. However float precision near current=1.0 (ULP ≈
-    // 1.19e−7) prevents the IIR step from reducing distance below about
-    // 5e−5 before increment coef·distance rounds to zero. Observed
-    // plateau: 2.63e−5. Tolerance 1e−4 absorbs ULP variation across
-    // compilers while still being 10× tighter than the old 0.001.
+    // 500 ms = 5× glide time. Analytical distance = exp(−25) ≈ 1.4e−11;
+    // in float the step stops moving the value ≈ 2.6e−5 short of 1.0
+    // (ULP 1.19e−7 near 1) — well within 22050 samples — and snaps to it.
     for (int i = 0; i < 22050; ++i)
         port.process();
 
-    REQUIRE_THAT(port.getValue(), WithinAbs(1.0f, 1e-4f));
+    REQUIRE(port.getValue() == 1.0f);
 }
 
 TEST_CASE("Portamento: glide is gradual", "[portamento]")
@@ -136,14 +136,14 @@ TEST_CASE("Portamento: changing target mid-glide", "[portamento]")
 
     // Change target to −1. New distance_0 = −1 − 0.6781 = −1.6781.
     // After 44100 samples (= 10× glide time) distance shrinks by factor
-    // exp(−50) ≈ 2e−22 analytically, but plateaus near ±ULP around
-    // current=−1. Observed plateau: −0.9999737 → distance = 2.63e−5.
+    // exp(−50) ≈ 2e−22 analytically; the float step stalls ≈ 2.6e−5 short
+    // of −1 and snaps to it (see the file header).
     port.setTarget(-1.0f);
 
     for (int i = 0; i < 44100; ++i)
         port.process();
 
-    REQUIRE_THAT(port.getValue(), WithinAbs(-1.0f, 1e-4f));
+    REQUIRE(port.getValue() == -1.0f);
 }
 
 TEST_CASE("Portamento: reset clears state", "[portamento]")
@@ -168,9 +168,9 @@ TEST_CASE("Portamento: reset clears state", "[portamento]")
 TEST_CASE("Portamento: monotonic convergence from both sides", "[portamento]")
 {
     // The IIR is strictly convergent: sign(distance_{n+1}) == sign(distance_n)
-    // and |distance_{n+1}| ≤ |distance_n| (equality only when increment
-    // rounds to 0 near the target). Verify this holds for 10 s of process
-    // across a broad amplitude range.
+    // and |distance_{n+1}| ≤ |distance_n| (the float output may repeat while
+    // the double value moves less than a float spacing). Verify this holds
+    // for 10 s of process across a broad amplitude range.
     for (float target : { -5.0f, -1.0f, 0.5f, 3.0f, 100.0f })
     {
         ideath::Portamento port;
@@ -188,12 +188,9 @@ TEST_CASE("Portamento: monotonic convergence from both sides", "[portamento]")
             REQUIRE(dist <= prevDist + 1e-6f);   // never overshoots
             prevDist = dist;
         }
-        // Final distance is either 0 (snap fired for |target| small) or
-        // bounded by ~5e-5·|target| (ULP plateau at magnitude |target|).
-        // Use a generous 1e-3 relative tolerance so the assertion holds
-        // for all five target magnitudes uniformly.
-        REQUIRE(std::fabs(target - port.getValue())
-                <= 1e-3f * std::max(1.0f, std::fabs(target)));
+        // 10 s = 40 glide times: either snap guard has fired, so the value
+        // is the target exactly at every magnitude.
+        REQUIRE(port.getValue() == target);
     }
 }
 
@@ -267,4 +264,79 @@ TEST_CASE("Portamento: extreme parameter combinations stay bounded", "[portament
             REQUIRE(v <= 1.0f + 1e-5f);
         }
     }
+}
+
+TEST_CASE("Portamento: targets at the ends of the float range stay finite", "[portamento]")
+{
+    // +3e38 then −3e38: their difference (6e38) is beyond FLT_MAX (3.4e38)
+    // but a finite double, so every step lands between current and target.
+    // After that a 10 ms glide to 440 has 1 s = 100 glide times (each
+    // exp(−5) of the distance left, from 3e38: below half a float spacing
+    // at 440 after ≈ 20) and snaps to the target exactly.
+    ideath::Portamento p;
+    p.prepare(kSampleRate);
+    p.setTime(0.0f);
+    p.setTarget(3e38f);
+    REQUIRE(std::isfinite(p.process()));
+    p.setTarget(-3e38f);
+    for (int i = 0; i < 4; ++i)
+        REQUIRE(std::isfinite(p.process()));
+    p.setTime(0.01f);
+    p.setTarget(440.0f);
+    float v = 0.0f;
+    for (int i = 0; i < static_cast<int>(kSampleRate); ++i)
+        v = p.process();
+    REQUIRE(v == 440.0f);
+}
+
+TEST_CASE("Portamento: long and small glides move every sample until the end", "[portamento]")
+{
+    // A glide is distance_0 · exp(−5n / samples) from its target.  In double
+    // the step coef · distance never rounds away, so (1) the value at half
+    // the glide time is target − distance_0 · exp(−2.5), within the float
+    // output's rounding (half a spacing: 3.1e−5 at 440–880) plus the double
+    // recursion's rounding (2^−53 relative per step × 1.44 M steps =
+    // 1.6e−10 of distance_0; 1e−9 allowed), and (2) no
+    // sample moves by more than the first step, coef · |distance_0|, plus
+    // one float spacing of output rounding (6.1e−5 below 1024).  A float
+    // glide fails both: it stalls short of the target and then jumps (a
+    // 60 s 440 → 880 glide 35 cents at 0.62 of its time), or never moves.
+    struct Case { float from, to, seconds; };
+    for (const Case c : { Case{ 440.0f, 880.0f, 60.0f }, Case{ 440.0f, 445.0f, 30.0f },
+                          Case{ 440.0f, 440.25f, 2.0f } })
+    {
+        INFO(c.from << " -> " << c.to << " over " << c.seconds << " s");
+        constexpr float kRate = 48000.0f;
+        ideath::Portamento p;
+        p.prepare(kRate);
+        p.setValue(c.from);
+        p.setTime(c.seconds);
+        p.setTarget(c.to);
+        const double d0 = static_cast<double>(c.to) - c.from;
+        const double coef = -std::expm1(-5.0 / (static_cast<double>(c.seconds) * kRate));
+        const long half = static_cast<long>(c.seconds * kRate / 2.0f);
+        float prev = c.from, v = c.from;
+        double maxStep = 0.0;
+        for (long n = 0; n < half; ++n)
+        {
+            v = p.process();
+            maxStep = std::max(maxStep, std::fabs(static_cast<double>(v) - prev));
+            prev = v;
+        }
+        const double expected = c.to - d0 * std::exp(-5.0 * half / (c.seconds * kRate));
+        REQUIRE(std::fabs(v - expected) <= 3.1e-5 + 1e-9 * std::fabs(d0));
+        REQUIRE(maxStep <= coef * std::fabs(d0) + 6.1e-5);
+    }
+}
+
+TEST_CASE("Portamento: an infinite glide time holds the value", "[portamento]")
+{
+    // coef = 1 − exp(−5 / inf) = 0: the value stays where it is.
+    ideath::Portamento p;
+    p.prepare(kSampleRate);
+    p.setValue(440.0f);
+    p.setTime(std::numeric_limits<float>::infinity());
+    p.setTarget(880.0f);
+    for (int i = 0; i < 44100; ++i)
+        REQUIRE(p.process() == 440.0f);
 }

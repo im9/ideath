@@ -9,7 +9,9 @@ namespace ideath {
 class DelayLine
 {
 public:
-    DelayLine() = default;
+    /// Prepared at 44.1 kHz (and the default sizes), so an instance is
+    /// usable before its own prepare().
+    DelayLine() { prepare(44100.0f); }
 
     /// Allocate buffer for up to maxDelaySec seconds.
     void prepare(float sampleRate, float maxDelaySec = 1.0f);

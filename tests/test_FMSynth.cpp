@@ -577,3 +577,24 @@ TEST_CASE("FMSynth: extreme parameter combination stays bounded", "[fmsynth]")
     REQUIRE(allFinite);
     REQUIRE(allBounded);
 }
+
+TEST_CASE("FMSynth: noteOn clamps pitch to the sample rate and velocity to 1", "[fm]")
+{
+    // A huge finite pitch plays as the sample rate does (and stays finite:
+    // unclamped, 3e38 Hz × ratio 16 overflows the increment to inf), and a
+    // velocity above 1 as velocity 1 — both bit-identical.
+    auto play = [](float freq, float velocity) {
+        ideath::FMSynth s;
+        s.prepare(kSampleRate);
+        s.setAlgorithm(0);
+        s.setRatio(0, 16.0f);
+        s.noteOn(freq, velocity);
+        std::vector<float> out(2048);
+        for (float& y : out) y = s.process();
+        return out;
+    };
+    const auto ref = play(kSampleRate, 1.0f);
+    for (float y : ref) REQUIRE(std::isfinite(y));
+    REQUIRE(play(3e38f, 1.0f) == ref);
+    REQUIRE(play(kSampleRate, 2.0f) == ref);
+}

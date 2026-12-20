@@ -1,4 +1,5 @@
 #include <ideath/BitCrusher.h>
+#include "NonFinite.h"
 #include <cmath>
 #include <algorithm>
 
@@ -6,7 +7,7 @@ namespace ideath {
 
 void BitCrusher::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     // The downsample rate is a frequency: re-derive the increment for the
     // new sample rate (a rate at or above it means no downsampling).
     setDownsampleRate(downsampleRateHz_);
@@ -31,6 +32,7 @@ void BitCrusher::setBitDepth(int bits)
 
 void BitCrusher::setDownsampleRate(float rateHz)
 {
+    if (std::isnan(rateHz)) return;
     downsampleRateHz_ = rateHz;
     rateHz = std::clamp(rateHz, 1.0f, sampleRate_);
     downsampleInc_ = rateHz / sampleRate_;
@@ -47,7 +49,12 @@ float BitCrusher::process(float input)
         // Bit depth reduction: mid-tread quantizer on the 2^bits levels
         // k / half, k = -half ... half - 1 (0 is a level). Scaling by a power
         // of two is exact, so the result is exactly k / half.
-        holdSample_ = std::clamp(std::round(input * half_) * invHalf_, -1.0f, ceiling_);
+        const float quantized = std::clamp(std::round(input * half_) * invHalf_, -1.0f, ceiling_);
+        // A NaN passes through on its own sample but is held as 0, so the
+        // output is finite again as soon as the input is (it would
+        // otherwise repeat for the rest of the hold).
+        holdSample_ = detail::finiteOrZero(quantized);
+        return quantized;
     }
 
     return holdSample_;

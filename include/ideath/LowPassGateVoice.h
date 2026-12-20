@@ -29,7 +29,9 @@ namespace ideath {
 class LowPassGateVoice
 {
 public:
-    LowPassGateVoice() = default;
+    /// Prepared at 44.1 kHz (and the default sizes), so an instance is
+    /// usable before its own prepare().
+    LowPassGateVoice() { prepare(44100.0f); }
 
     void prepare(float sampleRate);
     void reset();

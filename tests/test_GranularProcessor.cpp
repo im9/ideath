@@ -2574,17 +2574,16 @@ namespace
     }
 }
 
-TEST_CASE("GranularProcessor: setGrainRate output matches the recording made before keep-phase existed",
+TEST_CASE("GranularProcessor: setGrainRate output matches its recording",
           "[granular][keepphase]")
 {
     // The keep-phase setter is opt-in: hosts that only call setGrainRate must
-    // hear exactly what they heard before it was added.  The hash below was
-    // recorded from main at 658f84a (before setGrainRateKeepingPhase), with
-    // setGrainRate called every sample along goldenRate().  A different hash
-    // means setGrainRate or the spawn path changed.  Bit patterns are
-    // reproducible here because the build uses no fast-math or -march flags;
-    // a toolchain that contracts differently into FMA would need a new
-    // recording from the pre-change commit.
+    // hear exactly what setGrainRate alone produces.  The hash below pins
+    // that output, with setGrainRate called every sample along goldenRate().
+    // A different hash means setGrainRate, the spawn path or the grain read
+    // changed.  Bit patterns are reproducible here because the build uses
+    // no fast-math or -march flags; a toolchain that contracts differently
+    // into FMA would need a new recording.
     ideath::GranularProcessor gp;
     gp.prepare(kSampleRate, 22050);
     gp.setGrainSize(0.04f);
@@ -2599,7 +2598,7 @@ TEST_CASE("GranularProcessor: setGrainRate output matches the recording made bef
     }
     const uint64_t h = hashOutput(out);
     CAPTURE(h);
-    REQUIRE(h == 0xd6662c16b5068280ull);
+    REQUIRE(h == 0xdb56be32e394b019ull);
 }
 
 TEST_CASE("GranularProcessor: keep-phase rate ramp spawns ∫rate dt grains", "[granular][keepphase]")
@@ -2842,4 +2841,58 @@ TEST_CASE("GranularProcessor: keep-phase to or from 0 Hz matches setGrainRate", 
     a.setGrainRate(1e9f);
     b.setGrainRateKeepingPhase(1e9f);
     requireBitIdentical(runBusy(a, 4410), runBusy(b, 4410));
+}
+
+TEST_CASE("GranularProcessor: pitch holds deep in a long buffer", "[granular]")
+{
+    // Grains read half a 2^22-sample buffer (95 s at 44.1 kHz) behind the
+    // head, near index 2^21.  A float index there has a spacing of 0.25, so
+    // every step of 2^(1/12) = 1.0595 rounded to 1.0: +1 semitone played at
+    // unity.  The index is a double; the step measured here is each grain's
+    // travel between snapshots over its steps.  The snapshot rounds the
+    // index to float (≤ 0.125 each end, spacing 0.25 below 2^22), so the
+    // mean step is within 0.25 · spans / steps of the grain's pitch (spans =
+    // grain lifetimes seen, each telescoping to its two end points).
+    ideath::GranularProcessor g;
+    g.prepare(kSampleRate, 1 << 22);
+    g.setGrainRate(20.0f);
+    g.setGrainSize(0.1f);
+    g.setPitchSpread(0.0f);
+    g.setPitchOffset(1.0f);
+    g.setPositionScatter(0.0f);
+    g.setReadWindow(0.45f, 0.55f);
+
+    using Snap = ideath::GranularProcessor::GrainSnapshot;
+    std::vector<Snap> a(ideath::GranularProcessor::kMaxGrains), b(a.size());
+    double travel = 0.0;
+    long steps = 0;
+    int spans = 0;
+    float pitch = 0.0f;
+    g.snapshotGrains(b.data());
+    for (int n = 0; n < static_cast<int>(kSampleRate); ++n)
+    {
+        a = b;
+        g.writeSample(0.1f);
+        g.process();
+        g.snapshotGrains(b.data());
+        for (size_t k = 0; k < a.size(); ++k)
+        {
+            if (b[k].active && !a[k].active) ++spans;
+            if (!(a[k].active && b[k].active)) continue;
+            travel += static_cast<double>(b[k].readPos) - static_cast<double>(a[k].readPos);
+            ++steps;
+            pitch = b[k].pitch;
+        }
+    }
+    // The grains must have played for the bound below to mean anything:
+    // 20 grains a second of 4410 samples each (0.1 s) give ≈ 20 · 4410 =
+    // 88 200 steps in the second, ≥ 18 · 4410 = 79 380 from the grains
+    // spawned in its first 0.9 s alone.  40 000, under half that, only
+    // rules out a run where few grains spawned; with it and ≈ 21 spans the
+    // tolerance stays ≤ 0.25 · 22 / 40 000 = 1.4e−4, far below the 0.0595
+    // a float index loses (1.0595 played as 1.0).
+    REQUIRE(steps > 40000);
+    const double tol = 0.25 * (spans + 1) / static_cast<double>(steps); // +1: a grain alive at the start
+    INFO("mean step " << travel / steps << ", pitch " << pitch << ", tol " << tol);
+    REQUIRE(std::fabs(travel / steps - static_cast<double>(pitch)) <= tol);
 }

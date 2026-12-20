@@ -1,4 +1,5 @@
 #include <ideath/HallReverb.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -21,7 +22,8 @@ HallReverb::HallReverb()
 
 void HallReverb::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    sampleRate = sampleRate_;
     int size = 1;
     while (size < static_cast<int>(std::ceil(kMaxPreDelay * sampleRate)) + 1)
         size <<= 1;
@@ -43,6 +45,7 @@ void HallReverb::reset()
 
 void HallReverb::setSize(float size)
 {
+    if (std::isnan(size)) return;
     // Hosts call setters every sample; skip the pow() when nothing moved.
     const float s = std::clamp(size, 0.0f, 1.0f);
     if (s == size_)
@@ -58,6 +61,7 @@ void HallReverb::setDamp(float damp)
 
 void HallReverb::setPreDelay(float seconds)
 {
+    if (std::isnan(seconds)) return;
     const float s = std::clamp(seconds, 0.0f, kMaxPreDelay);
     // Seconds are kept so prepare() at another rate keeps the time.
     preDelaySec_ = s;
@@ -76,6 +80,7 @@ void HallReverb::setModRate(float rateHz)
 
 void HallReverb::setMix(float mix)
 {
+    if (std::isnan(mix)) return;
     mix_ = std::clamp(mix, 0.0f, 1.0f);
 }
 
@@ -86,7 +91,9 @@ void HallReverb::setFreeze(bool freeze)
 
 std::pair<float, float> HallReverb::process(float input)
 {
-    preDelay_[static_cast<size_t>(preDelayWrite_)] = input;
+    // The dry path passes the sample itself; the pre-delay stores a
+    // non-finite one as 0, so nothing non-finite stays in its buffer.
+    preDelay_[static_cast<size_t>(preDelayWrite_)] = detail::finiteOrZero(input);
     const float delayed =
         preDelay_[static_cast<size_t>((preDelayWrite_ - preDelaySamples_) & preDelayMask_)];
     preDelayWrite_ = (preDelayWrite_ + 1) & preDelayMask_;

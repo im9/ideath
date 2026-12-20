@@ -1,4 +1,5 @@
 #include <ideath/Crossover.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -20,7 +21,7 @@ Crossover::Crossover()
 
 void Crossover::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     // Clamp the requested values against the new Nyquist.
     f1_ = std::clamp(f1Requested_, kMinFrequency, 0.45f * sampleRate_);
     f2_ = std::clamp(f2Requested_, kMinFrequency, 0.45f * sampleRate_);
@@ -56,6 +57,7 @@ void Crossover::setHighFrequency(float hz)
 
 void Crossover::setFrequencies(float lowHz, float highHz)
 {
+    if (std::isnan(lowHz) || std::isnan(highHz)) return;
     f1Requested_ = lowHz;
     f2Requested_ = highHz;
     const float f1 = std::clamp(lowHz, kMinFrequency, 0.45f * sampleRate_);
@@ -107,6 +109,8 @@ void Crossover::Split::process(const Coeffs& co, float x, float& low, float& hig
 
 Crossover::Bands Crossover::process(float x)
 {
+    // A non-finite sample is silence: it would otherwise stay in the SVFs.
+    x = detail::finiteOrZero(x);
     Bands out;
     float low1, high1;
     split1_.process(c1_, x, low1, high1);

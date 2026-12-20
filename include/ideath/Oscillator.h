@@ -14,7 +14,10 @@ public:
 
     void setFrequency(float freqHz);
 
-    /// Returns next sample. waveform: 0.0 = square, 1.0 = saw.
+    /// Returns next sample. waveform: 0.0 = square, 1.0 = saw. A per-sample
+    /// argument, not clamped: outside [0, 1] the linear mix extrapolates
+    /// past both shapes (Voice clamps its setting; other callers keep it in
+    /// range). Nothing is stored, so a bad value affects only its sample.
     float process(float waveform = 1.0f);
 
     float getPhase() const { return phase_; }

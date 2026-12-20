@@ -1,20 +1,22 @@
 #include "ideath/Voice.h"
 #include "ideath/Saturation.h"
+#include "NonFinite.h"
+#include <algorithm>
 #include <cmath>
 
 namespace ideath {
 
 void Voice::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
-    osc_.prepare(sampleRate);
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    osc_.prepare(sampleRate_);
     wt_ = Wavetable::sawTable();
-    wt_.prepare(sampleRate);
-    env_.prepare(sampleRate);
-    filter_.prepare(sampleRate);
-    lfo_.prepare(sampleRate);
-    porta_.prepare(sampleRate);
-    crush_.prepare(sampleRate);
+    wt_.prepare(sampleRate_);
+    env_.prepare(sampleRate_);
+    filter_.prepare(sampleRate_);
+    lfo_.prepare(sampleRate_);
+    porta_.prepare(sampleRate_);
+    crush_.prepare(sampleRate_);
     reset();
 }
 
@@ -33,6 +35,8 @@ void Voice::reset()
 
 void Voice::noteOn(float freqHz, float velocity)
 {
+    // A note with a non-finite pitch or velocity is dropped.
+    if (!std::isfinite(freqHz) || !std::isfinite(velocity)) return;
     noteFreq_ = freqHz;
     velocity_ = velocity;
     porta_.setTarget(freqHz);
@@ -57,7 +61,10 @@ void Voice::setSource(Source src)
 
 void Voice::setOscWaveform(float wf)
 {
-    oscWaveform_ = wf;
+    if (std::isnan(wf)) return;
+    // The morph is a linear mix of square and saw: outside [0, 1] it
+    // extrapolates past both (±inf gives inf − inf).
+    oscWaveform_ = std::clamp(wf, 0.0f, 1.0f);
 }
 
 void Voice::setWavetable(const float* data, int size)
@@ -92,6 +99,7 @@ void Voice::setRelease(float seconds)
 
 void Voice::setFilter(FilterType type, float freqHz, float q)
 {
+    if (std::isnan(freqHz) || std::isnan(q)) return;
     filterType_ = type;
     filterFreq_ = freqHz;
     filterQ_ = q;
@@ -123,6 +131,8 @@ void Voice::setLfoRate(float rateHz)
 
 void Voice::setLfoPitchDepth(float semitones)
 {
+    // No upper bound to clamp to, and inf times a zero LFO value is NaN.
+    if (!std::isfinite(semitones)) return;
     lfoPitchDepth_ = semitones;
 }
 

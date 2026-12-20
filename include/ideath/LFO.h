@@ -23,7 +23,9 @@ public:
     void setWaveform(Waveform wf);
     void setPolarity(Polarity pol);
 
-    /// Enable one-shot mode: runs one cycle then holds at end value.
+    /// Enable one-shot mode: runs one cycle then holds at end value (the
+    /// waveform at phase 1).  `trigger()` runs it again; disabling it
+    /// while held lets the LFO run on.
     void setOneShot(bool enabled);
 
     // --- Shape / Curve / Quantize extensions ---

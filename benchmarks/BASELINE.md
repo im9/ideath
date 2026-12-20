@@ -45,7 +45,7 @@ than comparing cross-host.
 | UnisonOscillator::process (7 v drift, setDetune/sample) ³ | 19.449 µs | 37.99 |
 | Noise::process                     |           1.610 µs |        3.14 |
 | LFO::process                       |           3.005 µs |        5.87 |
-| Portamento::process                |           2.136 µs |        4.17 |
+| Portamento::process ¹¹             |           0.625 µs |        1.22 |
 | AdsrEnvelope::process              |           2.305 µs |        4.50 |
 | DecayEnvelope::process             |           0.629 µs |        1.23 |
 | FunctionGenerator::process (linear)|           2.424 µs |        4.73 |
@@ -79,7 +79,7 @@ than comparing cross-host.
 | BitCrusher::process ⁸              |           2.066 µs |        4.03 |
 | DelayLine::process                 |           2.091 µs |        4.08 |
 | TapeDelay::process ¹               |                  — |  17.5–18.2 |
-| TapeDelay::processStereo (ping-pong, diffusion) ² | 30.313 µs |  59.20 |
+| TapeDelay::processStereo (ping-pong, diffusion) ² ¹⁰ | 26.609 µs | 51.97 |
 | FeedbackBuffer::process            |           5.273 µs |       10.30 |
 | KarplusStrong::process             |           2.841 µs |        5.55 |
 | KarplusStrong::process (tone 0)    |           4.04 µs  |        7.89 |
@@ -102,7 +102,7 @@ than comparing cross-host.
 | MultibandDynamics::process (stereo linked) ⁶ | 22.576 µs |     44.09 |
 | PeakLimiter::process ³             |           5.172 µs |       10.10 |
 | PeakLimiter::processStereo ³       |           5.633 µs |       11.00 |
-| Reverb::process                    |          11.359 µs |       22.19 |
+| Reverb::process ¹⁰                 |          11.356 µs |       22.18 |
 | HallReverb::process ³ ⁴            |          25.43 µs  |       49.67 |
 | ShimmerReverb::process ⁴           |          59.32 µs  |      115.86 |
 | ShimmerReverb::process (two voices) ⁴ |        77.33 µs  |      151.03 |
@@ -125,7 +125,7 @@ than comparing cross-host.
 | MatrixSynth6::process (mixed, restage all + noteOn per block) | 83.1 µs | 162.22 |
 | Voice::process ⁹                   |           5.559 µs |       10.86 |
 | Voice::process (LP filter, Q=4) ⁹  |           6.650 µs |       12.99 |
-| Osc → SVFilter → ADSR → Sat → Rvb  |          21.277 µs |       41.56 |
+| Osc → SVFilter → ADSR → Sat → Rvb ¹⁰ |        23.429 µs |       45.76 |
 | Chorus::process (3 voices)         |          11.680 µs |       22.81 |
 | Chorus::process (8 voices)         |          21.641 µs |       42.27 |
 | Phaser::process (4 stages)         |          13.303 µs |       25.98 |
@@ -490,3 +490,38 @@ than comparing cross-host.
   this branch 10.29 / 10.35 vs main 12.81 / 13.08 ns/sample at the
   defaults, and this branch 12.94 / 12.58 vs main 12.92 / 13.25 with the
   LP filter (Q = 4).
+- ¹⁰ Measured 2026-12-20 on the same Apple M2 Max host (load average 2–6)
+  for the non-finite hardening: setters return on NaN, `prepare()` clamps
+  the rate, and every sample entering feedback state goes through
+  `detail::finiteOrZero` (src/NonFinite.h).  Method as ³: `ideath_bench`
+  from main and from the branch, run alternately five times each, 100
+  samples per case; the table gives the branch's median.  Every other row
+  is within ±7 % of main's median in the same runs (most within ±3 %), so
+  those rows keep their values.  The three rows here, main → branch
+  medians in ns/sample: ping-pong TapeDelay with diffusion 44.83 → 51.97
+  (+16 %: about 14 guarded stages a sample — two loops' feedback
+  biquads, eight diffuser allpasses, the input), Reverb 20.14 → 22.18
+  (+10 %), the Osc → … → Rvb chain 40.27 → 45.76 (+14 %); all five runs
+  of each lie on the same side.  The guard is a never-taken branch: the
+  first version, a select (`isfinite(x) ? x : 0`), put the test on the
+  data path of each stage and cost the ping-pong row +24 % (48.38 →
+  59.96, five alternating runs); with the guard taken out of the
+  biquads and allpasses alone it measured 47.2 vs main's 46.9.  The older
+  rows' absolute values are from earlier dates (the ping-pong row's 59.20
+  was 44.8 on main today: host drift).
+- ¹¹ Measured 2026-12-20, method as ¹⁰ (main and branch alternately, five
+  runs each, branch median).  Portamento 4.50 → 1.22 ns/sample: the glide
+  runs in double and snaps once its float equals the target; on main the
+  bench's glide stalls short of the target in float and keeps stepping
+  every sample, here the rest of the run takes the snap branch.  The
+  other rows touched by the same change, main → branch in the same runs,
+  keep their values: Compressor 15.16 → 15.78 (+4 %; its second detector
+  stage now smooths the level before the curve instead of the gain after
+  it, with both stages' times scaled by 1/2.146), Voice 11.00 → 11.96 (+9 %:
+  its Portamento in double, waveform clamped in its setter),
+  UnisonOscillator 19.42 → 19.47 and its drift row 36.63 → 38.94 (+6 %;
+  base frequency capped at Nyquist), GranularProcessor 45.74 → 47.24 and
+  its three variants within +5 % (double read position and seam
+  distance).  In an earlier run of the same comparison BitCrusher (NaN
+  held as 0) measured 4.39 → 3.89 and HallReverb (pre-delay stores a
+  non-finite sample as 0) 50.61 → 49.23.

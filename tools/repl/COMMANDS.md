@@ -254,7 +254,7 @@ Presets set source, envelope, filter, and effects. Current volume is preserved.
 | Command | Description |
 |---------|-------------|
 | `seq <notes...> [bpm]` | Start step sequencer |
-| `seq bpm <bpm>` | Change tempo while running |
+| `seq bpm <bpm>` | Change tempo while running (20–999) |
 | `seq gate <percent>` | Gate length (1-100, default 80) |
 | `seq reverse` | Reverse pattern |
 | `seq shuffle` | Randomize step order |

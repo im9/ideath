@@ -1,4 +1,5 @@
 #include <ideath/FormantFilter.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -17,9 +18,9 @@ FormantFilter::FormantFilter()
 
 void FormantFilter::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     for (auto& b : band_)
-        b.prepare(sampleRate);
+        b.prepare(sampleRate_);
     updateFormants();
     reset();
 }
@@ -32,12 +33,14 @@ void FormantFilter::reset()
 
 void FormantFilter::setMorph(float morph)
 {
+    if (std::isnan(morph)) return;
     morph_ = std::clamp(morph, 0.0f, kMaxMorph);
     updateFormants();
 }
 
 void FormantFilter::setShift(float semitones)
 {
+    if (std::isnan(semitones)) return;
     shift_ = std::clamp(semitones, -kMaxShiftSemitones, kMaxShiftSemitones);
     // exp2(0) = 1 exactly, so a zero shift leaves every frequency untouched.
     shiftRatio_ = std::exp2(shift_ / 12.0f);
@@ -46,12 +49,14 @@ void FormantFilter::setShift(float semitones)
 
 void FormantFilter::setResonance(float resonance)
 {
+    if (std::isnan(resonance)) return;
     resonance_ = std::clamp(resonance, 0.0f, 1.0f);
     updateFormants();
 }
 
 void FormantFilter::setMix(float mix)
 {
+    if (std::isnan(mix)) return;
     mix_ = std::clamp(mix, 0.0f, 1.0f);
 }
 
