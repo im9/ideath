@@ -10,7 +10,6 @@ void Voice::prepare(float sampleRate)
 {
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     osc_.prepare(sampleRate_);
-    wt_ = Wavetable::sawTable();
     wt_.prepare(sampleRate_);
     env_.prepare(sampleRate_);
     filter_.prepare(sampleRate_);
@@ -28,6 +27,8 @@ void Voice::reset()
     env_.reset();
     lfo_.reset();
     porta_.reset();
+    hasPitch_ = false;
+    hasGlideStart_ = false;
     crush_.reset();
     filter_.reset();
     velocity_ = 1.0f;
@@ -39,7 +40,20 @@ void Voice::noteOn(float freqHz, float velocity)
     if (!std::isfinite(freqHz) || !std::isfinite(velocity)) return;
     noteFreq_ = freqHz;
     velocity_ = velocity;
-    porta_.setTarget(freqHz);
+    // A glideFrom() pitch replaces the previous note's.  With neither, the
+    // note starts on its own: gliding from the reset value (0 Hz) would
+    // sweep up from silence.
+    if (hasGlideStart_)
+    {
+        porta_.setValue(glideStart_);
+        hasGlideStart_ = false;
+        hasPitch_ = true;
+    }
+    if (hasPitch_)
+        porta_.setTarget(freqHz);
+    else
+        porta_.setValue(freqHz);
+    hasPitch_ = true;
     env_.noteOn();
     lfo_.trigger();
 }
@@ -139,6 +153,14 @@ void Voice::setLfoPitchDepth(float semitones)
 void Voice::setPortamento(float timeSec)
 {
     porta_.setTime(timeSec);
+}
+
+void Voice::glideFrom(float freqHz)
+{
+    if (!std::isfinite(freqHz)) return;
+    // Held until noteOn: setting the glide now would retune a sounding note.
+    glideStart_ = freqHz;
+    hasGlideStart_ = true;
 }
 
 void Voice::setBitDepth(int bits)

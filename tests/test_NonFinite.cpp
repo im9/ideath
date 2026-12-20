@@ -464,6 +464,7 @@ TEST_CASE("NonFinite: Voice", "[nonfinite]")
             S(setLfoRate(v), 4.0f), S(setLfoPitchDepth(v), 0.5f), S(setPortamento(v), 0.01f),
             S(setDownsampleRate(v), 11025.0f),
             S(noteOn(v, 0.8f), 330.0f), S(noteOn(330.0f, v), 0.6f),
+            S(glideFrom(v), 200.0f),
         };
         checkAll(r);
     }

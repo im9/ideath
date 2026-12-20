@@ -5,6 +5,7 @@
 #include <ideath/Envelope.h>
 #include <ideath/SVFilter.h>
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -332,6 +333,125 @@ TEST_CASE("Voice: portamento glides frequency", "[voice]")
     REQUIRE(v.isActive());
 }
 
+// Rising zero crossings of the saw (2·phase − 1 rises through 0 at phase
+// 0.5 of each cycle), counted between consecutive samples: n samples span
+// n − 1 phase steps.  From phase 0, a window of C cycles holds
+// floor(C + 0.5) of them; from any phase floor(C) or ceil(C).
+static int risingCrossings(ideath::Voice& v, int n)
+{
+    int count = 0;
+    float prev = v.process();
+    for (int i = 1; i < n; ++i)
+    {
+        const float s = v.process();
+        // An exact 0 (the envelope at 0, e.g. the retrigger fade's end)
+        // is not a crossing: compare against the last non-zero sample.
+        if (s == 0.0f) continue;
+        if (prev < 0.0f && s > 0.0f) ++count;
+        prev = s;
+    }
+    return count;
+}
+
+TEST_CASE("Voice: the first note starts on its pitch with portamento set", "[voice]")
+{
+    // With no earlier note there is nothing to glide from: the first note
+    // after prepare() or reset() starts on its own pitch.  At 440 Hz the
+    // first 441 samples (440 steps) hold 440·440/44 100 = 4.39 cycles from
+    // phase 0 → 4 rising crossings.  Gliding up from 0 Hz over 0.1 s would
+    // cover only
+    // Σ f/sr = (440·441 − 440·(1 − e^−0.5)/coef)/44 100 ≈ 0.94 cycles
+    // (coef = 5/4410) → 1 crossing.
+    ideath::Voice v;
+    v.prepare(kSampleRate);
+    v.setAttack(0.001f);
+    v.setSustain(1.0f);
+    v.setPortamento(0.1f);
+
+    v.noteOn(440.0f);
+    REQUIRE(risingCrossings(v, 441) == 4);
+
+    // reset() forgets the pitch too (but keeps the glide time, below).
+    v.noteOn(110.0f);
+    for (int i = 0; i < 8820; ++i) v.process();
+    v.reset();
+    v.noteOn(440.0f);
+    REQUIRE(risingCrossings(v, 441) == 4);
+}
+
+TEST_CASE("Voice: reset keeps the portamento time", "[voice]")
+{
+    // reset() clears the note state, not the settings: after it, a second
+    // note still glides from the first.  220 → 880 Hz over 0.1 s covers
+    // (880·441 − 660·(1 − e^−0.5)/coef)/44 100 ≈ 3.61 cycles in the first
+    // 441 samples; an instant jump to 880 Hz covers 8.8.  The retrigger
+    // keeps the phase where the first note left it, so the window starts at
+    // any phase: 3.61 cycles hold 3 or 4 rising crossings, 8.8 hold 8 or 9.
+    ideath::Voice v;
+    v.prepare(kSampleRate);
+    v.setAttack(0.001f);
+    v.setSustain(1.0f);
+    v.setPortamento(0.1f);
+    v.reset();
+
+    v.noteOn(220.0f);
+    for (int i = 0; i < 8820; ++i) v.process();
+    v.noteOn(880.0f);
+    const int c = risingCrossings(v, 441);
+    REQUIRE(c >= 3);
+    REQUIRE(c <= 4);
+}
+
+TEST_CASE("Voice: glideFrom starts the next note's glide there", "[voice]")
+{
+    // glideFrom(220) on a fresh voice, then noteOn(880): the same glide as
+    // a 220 → 880 retrigger, from phase 0 → 3.61 cycles → 4 crossings
+    // (derivation above); without glideFrom the note starts on 880 Hz → 9.
+    ideath::Voice v;
+    v.prepare(kSampleRate);
+    v.setAttack(0.001f);
+    v.setSustain(1.0f);
+    v.setPortamento(0.1f);
+
+    v.glideFrom(220.0f);
+    v.noteOn(880.0f);
+    REQUIRE(risingCrossings(v, 441) == 4);
+
+    // At portamento 0 the glide is instant: 8.8 cycles → 9 crossings.
+    v.setPortamento(0.0f);
+    v.reset();
+    v.glideFrom(220.0f);
+    v.noteOn(880.0f);
+    REQUIRE(risingCrossings(v, 441) == 9);
+}
+
+TEST_CASE("Voice: glideFrom leaves a sounding note on its pitch", "[voice]")
+{
+    // glideFrom() only names where the next note starts.  A 440 Hz note
+    // keeps sounding at 440 Hz: 441 samples from any phase hold 4.39 cycles
+    // → 4 or 5 rising crossings; retuned to 220 Hz they would hold 2.19 →
+    // 2 or 3.  The next note then glides from 220 Hz: 220 → 880 over 0.1 s
+    // ≈ 3.61 cycles → 3 or 4 from the phase the 440 Hz note left (an instant
+    // 880 Hz: 8.8 → 8 or 9).
+    ideath::Voice v;
+    v.prepare(kSampleRate);
+    v.setAttack(0.001f);
+    v.setSustain(1.0f);
+    v.setPortamento(0.1f);
+
+    v.noteOn(440.0f);
+    for (int i = 0; i < 4410; ++i) v.process();
+    v.glideFrom(220.0f);
+    const int held = risingCrossings(v, 441);
+    REQUIRE(held >= 4);
+    REQUIRE(held <= 5);
+
+    v.noteOn(880.0f);
+    const int glided = risingCrossings(v, 441);
+    REQUIRE(glided >= 3);
+    REQUIRE(glided <= 4);
+}
+
 TEST_CASE("Voice: 10-second stability across sources and filter types", "[voice]")
 {
     // CLAUDE.md testing convention: "primitives with feedback or phase
@@ -641,4 +761,42 @@ TEST_CASE("Voice: oscillator waveform is clamped to [0, 1]", "[voice]")
     REQUIRE(render(std::numeric_limits<float>::infinity()) == saw);
     REQUIRE(render(-2.0f) == square);
     REQUIRE(render(-std::numeric_limits<float>::infinity()) == square);
+}
+
+TEST_CASE("Voice: settings survive prepare at a new rate", "[voice]")
+{
+    // prepare() keeps every setting (times in seconds, rates in Hz, the
+    // loaded wavetable) and re-derives what depends on the rate, so a voice
+    // configured at 44.1 kHz and then prepared at 48 kHz matches one
+    // configured at 48 kHz bit for bit, for every source.
+    static const float table[8] = { -1.0f, -0.5f, 0.9f, 0.2f, 0.7f, -0.3f, 0.1f, -0.8f };
+    auto configure = [](ideath::Voice& v, ideath::Voice::Source s) {
+        v.setSource(s);
+        v.setOscWaveform(0.3f);
+        v.setWavetableNormalized(table, 8);
+        v.setAttack(0.05f); v.setDecay(0.2f); v.setSustain(0.4f); v.setRelease(0.3f);
+        v.setFilter(ideath::Voice::FilterType::Lowpass, 900.0f, 3.0f);
+        v.setLfoRate(6.0f); v.setLfoPitchDepth(0.7f);
+        v.setPortamento(0.05f);
+        v.setBitDepth(6); v.setDownsampleRate(8000.0f);
+    };
+    for (auto s : { ideath::Voice::Source::Oscillator, ideath::Voice::Source::Wavetable,
+                    ideath::Voice::Source::Noise })
+    {
+        ideath::Voice a, b;
+        a.prepare(kSampleRate);
+        configure(a, s);
+        a.prepare(48000.0f);
+        b.prepare(48000.0f);
+        configure(b, s);
+        a.noteOn(220.0f);
+        b.noteOn(220.0f);
+        for (int i = 0; i < 48000; ++i)
+        {
+            if (i == 30000) { a.noteOn(330.0f); b.noteOn(330.0f); }
+            if (i == 40000) { a.noteOff(); b.noteOff(); }
+            const float x = a.process(), y = b.process();
+            REQUIRE(std::memcmp(&x, &y, sizeof x) == 0);
+        }
+    }
 }

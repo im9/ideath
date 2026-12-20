@@ -9,7 +9,9 @@ class Portamento
 public:
     Portamento() = default;
 
+    /// Keeps the glide time in seconds (the coefficient follows the rate).
     void prepare(float sampleRate);
+    /// Returns the value and target to 0; the glide time is kept.
     void reset();
 
     /// Set glide time in seconds (99.3 % of the way in this time). 0 =
@@ -28,7 +30,10 @@ public:
     float getTarget() const { return target_; }
 
 private:
+    void updateCoef();
+
     float sampleRate_ = 44100.0f;
+    float timeSec_ = 0.0f; // 0 = instant
     // The glide runs in double (see process()); the output is its float.
     double current_ = 0.0;
     float target_ = 0.0f;

@@ -26,9 +26,9 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **DelayLine** | Circular buffer delay with linear interpolation, feedback, dry/wet mix |
 | **TapeDelay** | Tape-style delay with wow/flutter, feedback tone shaping, saturation or clean repeats, in-loop diffusion, stereo (offset / ping-pong) |
 | **LFO** | Low-frequency oscillator (sine/tri/square/saw/S&H, uni/bipolar, one-shot, Shape/Curve/Quantize morph) |
-| **Portamento** | Exponential pitch/value glide that ends exactly on its target |
-| **Voice** | Single synth voice (source + ADSR + filter + LFO + effects chain); BitCrusher bypassed until engaged (bits < 32 or downsampling) |
-| **Polyphony** | Multi-voice manager (pool allocation, voice stealing, mixing) |
+| **Portamento** | Exponential pitch/value glide that ends exactly on its target; the glide time survives `reset()` / `prepare()` |
+| **Voice** | Single synth voice (source + ADSR + filter + LFO + effects chain); BitCrusher bypassed until engaged (bits < 32 or downsampling); portamento glides from the previous note, the first note starts on its own pitch |
+| **Polyphony** | Multi-voice manager (pool allocation, voice stealing, mixing); portamento glides from the last note played, whichever voice played it; `prepare()` keeps settings and gives added voices the same ones |
 | **FMSynth** | Chiptune 4-operator FM synthesizer (8 algorithms, per-op ADSR/feedback, YM2612 / Sega Mega Drive spec) |
 | **DXFMSynth** | DX7-style 6-operator FM synth (32 algorithms from dexed/msfa table, per-op ratio/detune/level/ADSR/feedback/velocity/LFO sensitivities, global LFO with PMS/AMS routing). Not DX7-patch-compatible — uses ADSR envelopes and continuous-ratio parameters instead of DX7's quantized/rate-scaled originals |
 | **MatrixFM** / **MatrixFM6** | 4- / 6-operator FM with free routing — modulation matrix `mod[src][dst]` in radians (any wiring, feedback and loops), per-op output amount (0 = modulator), ratio/detune/level/ADSR/velocity; click-free live rewiring (glides, 10 ms by default, settable to 30 s), opt-in ratio / frequency glides in octaves, per-sample-safe pitch, optional phase reset per hit, opt-in 2× oversampling |

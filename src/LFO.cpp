@@ -83,6 +83,7 @@ inline float pickShapeRatio(float shape)
 void LFO::prepare(float sampleRate)
 {
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    phaseInc_ = rateHz_ / sampleRate_;
     reset();
 }
 
@@ -103,8 +104,8 @@ void LFO::setRate(float rateHz)
     // No Nyquist upper bound — LFO at audio rate is a valid use case — so a
     // non-finite rate is ignored: an inf increment makes the phase NaN.
     if (!std::isfinite(rateHz)) return;
-    rateHz = std::max(0.0f, rateHz);
-    phaseInc_ = rateHz / sampleRate_;
+    rateHz_ = std::max(0.0f, rateHz);
+    phaseInc_ = rateHz_ / sampleRate_;
 }
 
 void LFO::setWaveform(Waveform wf)

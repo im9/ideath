@@ -2,6 +2,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/Envelope.h>
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <vector>
 
@@ -1030,4 +1031,81 @@ TEST_CASE("ADSR loop: loop off is bit-identical to the plain envelope", "[env][a
                 REQUIRE(env.process() == ref.process());
             }
         }
+}
+
+// ---------------------------------------------------------------------------
+// Times are kept in seconds across prepare()
+// ---------------------------------------------------------------------------
+// A time set before prepare() at another rate must give the same envelope
+// as the same time set after it: prepare() re-derives the per-sample
+// coefficients from the stored seconds with the setter's own arithmetic, so
+// the twins agree bit for bit (any coefficient kept from 44.1 kHz would
+// stretch every segment by 48 000 / 44 100).
+
+static bool sameBits(float a, float b) { return std::memcmp(&a, &b, sizeof a) == 0; }
+
+TEST_CASE("DecayEnvelope: decay time survives prepare at a new rate", "[env]")
+{
+    ideath::DecayEnvelope a, b;
+    a.prepare(kSampleRate);
+    a.setDecay(0.3f);
+    a.prepare(48000.0f);
+    b.prepare(48000.0f);
+    b.setDecay(0.3f);
+    a.trigger(1.0f);
+    b.trigger(1.0f);
+    for (int i = 0; i < 48000; ++i)
+        REQUIRE(sameBits(a.process(), b.process()));
+}
+
+TEST_CASE("AdsrEnvelope: times survive prepare at a new rate", "[env]")
+{
+    ideath::AdsrEnvelope a, b;
+    auto configure = [](ideath::AdsrEnvelope& e) {
+        e.setAttack(0.05f); e.setDecay(0.2f); e.setSustain(0.4f); e.setRelease(0.3f);
+    };
+    a.prepare(kSampleRate);
+    configure(a);
+    a.prepare(48000.0f);
+    b.prepare(48000.0f);
+    configure(b);
+    a.noteOn();
+    b.noteOn();
+    for (int i = 0; i < 48000; ++i)
+    {
+        if (i == 24000) { a.noteOff(); b.noteOff(); }
+        REQUIRE(sameBits(a.process(), b.process()));
+    }
+}
+
+TEST_CASE("AREnvelope: times survive prepare at a new rate", "[env]")
+{
+    ideath::AREnvelope a, b;
+    a.prepare(kSampleRate);
+    a.setAttack(0.05f); a.setRelease(0.3f);
+    a.prepare(48000.0f);
+    b.prepare(48000.0f);
+    b.setAttack(0.05f); b.setRelease(0.3f);
+    a.noteOn();
+    b.noteOn();
+    for (int i = 0; i < 48000; ++i)
+    {
+        if (i == 24000) { a.noteOff(); b.noteOff(); }
+        REQUIRE(sameBits(a.process(), b.process()));
+    }
+}
+
+TEST_CASE("AdsrEnvelope: defaults are unchanged by prepare", "[env]")
+{
+    // With no time set, the default coefficients stay as they were (no
+    // setter arithmetic is applied): a twin prepared twice matches one
+    // prepared once, bit for bit.
+    ideath::AdsrEnvelope a, b;
+    a.prepare(kSampleRate);
+    a.prepare(48000.0f);
+    b.prepare(48000.0f);
+    a.noteOn();
+    b.noteOn();
+    for (int i = 0; i < 4800; ++i)
+        REQUIRE(sameBits(a.process(), b.process()));
 }

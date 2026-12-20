@@ -2,6 +2,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/LFO.h>
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <utility>
 #include <set>
@@ -621,5 +622,24 @@ TEST_CASE("LFO: a one-shot holds the end of its cycle", "[lfo]")
         for (int i = 0; i < 5000; ++i) l.process();
         REQUIRE(l.isFinished());
         REQUIRE(l.process() == end);
+    }
+}
+
+TEST_CASE("LFO: rate survives prepare at a new rate", "[lfo]")
+{
+    // The rate is kept in Hz: prepare() re-derives the phase increment with
+    // the setter's own arithmetic, so an LFO whose rate was set at 44.1 kHz
+    // and then prepared at 48 kHz matches one set at 48 kHz bit for bit
+    // (an increment kept from 44.1 kHz would run 48 000 / 44 100 slow).
+    ideath::LFO a, b;
+    a.prepare(44100.0f);
+    a.setRate(3.0f);
+    a.prepare(48000.0f);
+    b.prepare(48000.0f);
+    b.setRate(3.0f);
+    for (int i = 0; i < 48000; ++i)
+    {
+        const float x = a.process(), y = b.process();
+        REQUIRE(std::memcmp(&x, &y, sizeof x) == 0);
     }
 }

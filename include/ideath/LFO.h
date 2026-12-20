@@ -58,6 +58,7 @@ private:
     float sampleRate_ = 44100.0f;
     float phase_ = 0.0f;
     float phase2_ = 0.0f;        // second oscillator phase (for Shape)
+    float rateHz_ = 0.0f; // kept so prepare() re-derives the increment
     float phaseInc_ = 0.0f;
     Waveform waveform_ = Waveform::Sine;
     Polarity polarity_ = Polarity::Bipolar;
