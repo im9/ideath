@@ -154,11 +154,81 @@ TEST_CASE("Portamento: reset clears state", "[portamento]")
     port.setValue(0.8f);
     port.setTarget(0.8f);
 
-    // reset() assigns current_ = target_ = coef_ = 0/0/1 literals.
+    // reset() assigns current_ = target_ = 0 literals (the glide time is a
+    // setting and stays, see the next test).
     port.reset();
 
-    REQUIRE_THAT(port.getValue(), WithinAbs(0.0f, 1e-6f));
-    REQUIRE_THAT(port.getTarget(), WithinAbs(0.0f, 1e-6f));
+    REQUIRE(port.getValue() == 0.0f);
+    REQUIRE(port.getTarget() == 0.0f);
+}
+
+TEST_CASE("Portamento: reset keeps the glide time", "[portamento]")
+{
+    // The glide time is a setting like every other primitive's parameters,
+    // so reset() must not turn it into an instant jump.  After one glide time
+    // (N = 0.1 s · 44 100 = 4410 samples) a glide 100 → 200 stands at
+    // 200 − 100·e^−5 = 199.3262 (header derivation); an instant jump would
+    // read 200 from the first sample.  Tolerance 1e−3: the glide runs in
+    // double with coef = −expm1(−5/N), so (1 − coef)^N = e^−5 up to double
+    // rounding; 0.1f is 1.5e−8 (relative) above 0.1, which moves the value by
+    // 100·e^−5·5·1.5e−8 ≈ 5e−8, and the float output's spacing at 200 is
+    // 2^−16 ≈ 1.5e−5 — all far below 1e−3, itself far below the 0.67
+    // distance an instant jump would leave.
+    ideath::Portamento port;
+    port.prepare(kSampleRate);
+    port.setTime(0.1f);
+    port.reset();
+
+    port.setValue(100.0f);
+    port.setTarget(200.0f);
+    for (int i = 0; i < 4410; ++i)
+        port.process();
+    REQUIRE_THAT(port.getValue(), WithinAbs(200.0f - 100.0f * std::exp(-5.0f), 1e-3f));
+}
+
+TEST_CASE("Portamento: hold and instant times survive reset and prepare", "[portamento]")
+{
+    // +inf gives coef 0 (the value holds exactly); a negative time is 0,
+    // instant (coef 1: the first step lands on the target exactly, since
+    // c + (t − c) is exact in double for float c and t); NaN keeps the
+    // previous time.  Each must still hold after reset() and prepare().
+    ideath::Portamento port;
+    port.prepare(kSampleRate);
+    port.setTime(std::numeric_limits<float>::infinity());
+    port.reset();
+    port.prepare(48000.0f);
+    port.setValue(100.0f);
+    port.setTarget(200.0f);
+    for (int i = 0; i < 1000; ++i)
+        port.process();
+    REQUIRE(port.getValue() == 100.0f);
+
+    port.setTime(-1.0f);
+    port.setTime(std::numeric_limits<float>::quiet_NaN());
+    port.reset();
+    port.prepare(kSampleRate);
+    port.setValue(100.0f);
+    port.setTarget(200.0f);
+    REQUIRE(port.process() == 200.0f);
+}
+
+TEST_CASE("Portamento: prepare keeps the glide time at the new rate", "[portamento]")
+{
+    // The time is kept in seconds: at 48 kHz one glide time is
+    // 0.1 · 48 000 = 4800 samples, after which the glide stands at
+    // 200 − 100·e^−5 (same derivation and tolerance as above).  Had the
+    // coefficient been kept from 44.1 kHz instead, 4800 samples would be
+    // 1.088 glide times: 200 − 100·e^−5.44 = 199.566, 0.24 away.
+    ideath::Portamento port;
+    port.prepare(kSampleRate);
+    port.setTime(0.1f);
+    port.prepare(48000.0f);
+
+    port.setValue(100.0f);
+    port.setTarget(200.0f);
+    for (int i = 0; i < 4800; ++i)
+        port.process();
+    REQUIRE_THAT(port.getValue(), WithinAbs(200.0f - 100.0f * std::exp(-5.0f), 1e-3f));
 }
 
 // ---------------------------------------------------------------------------

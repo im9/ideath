@@ -12,9 +12,14 @@ void Polyphony::prepare(float sampleRate, int maxVoices)
     // At least one voice: with none, findVoiceForNote() would return index
     // 0 of an empty pool (and a negative count would throw in resize()).
     maxVoices_ = std::max(1, maxVoices);
-    voices_.resize(static_cast<size_t>(maxVoices_));
+    // Added voices start as copies of the first, so they carry the pool's
+    // settings (every voice is set alike); Voice::prepare below keeps them
+    // and clears the copied note state.
+    const Voice proto = voices_.empty() ? Voice{} : voices_.front();
+    voices_.resize(static_cast<size_t>(maxVoices_), proto);
     voiceAge_.resize(static_cast<size_t>(maxVoices_), 0);
     ageCounter_ = 0;
+    hasLastNote_ = false;
 
     for (auto& v : voices_)
         v.prepare(sampleRate_);
@@ -26,6 +31,7 @@ void Polyphony::reset()
         v.reset();
     std::fill(voiceAge_.begin(), voiceAge_.end(), 0);
     ageCounter_ = 0;
+    hasLastNote_ = false;
 }
 
 int Polyphony::findVoiceForNote() const
@@ -59,7 +65,13 @@ void Polyphony::noteOn(float freqHz, float velocity)
     int idx = findVoiceForNote();
     auto& v = voices_[static_cast<size_t>(idx)];
     v.reset(); // clean slate for stolen voices
+    // The reset voice has no pitch of its own: its glide starts from the
+    // last note played (instant when the portamento time is 0).
+    if (hasLastNote_)
+        v.glideFrom(lastNoteFreq_);
     v.noteOn(freqHz, velocity);
+    lastNoteFreq_ = freqHz;
+    hasLastNote_ = true;
     voiceAge_[static_cast<size_t>(idx)] = ++ageCounter_;
 }
 

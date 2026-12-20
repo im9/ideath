@@ -27,6 +27,10 @@ private:
     float sampleRate_ = 44100.0f;
     float level_ = 0.0f;
     float decayCoef_ = 0.9995f;
+    // Kept in seconds so prepare() re-derives the coefficient at its rate;
+    // until set, the default coefficient stays.
+    float decaySec_ = 0.0f;
+    bool hasDecay_ = false;
     bool active_ = false;
     static constexpr float kSilenceThreshold = 1e-5f;
 };
@@ -81,6 +85,7 @@ public:
 
 private:
     void loopToAttack();
+    void applyTimes();
 
     float sampleRate_ = 44100.0f;
     float level_ = 0.0f;
@@ -89,6 +94,10 @@ private:
     float sustainLevel_ = 0.5f;
     float releaseCoef_ = 0.0f;
     float retriggerCoef_ = 0.0f;
+    // Times in seconds, so prepare() re-derives the coefficients at its
+    // rate; one never set keeps its default coefficient.
+    float attackSec_ = 0.0f, decaySec_ = 0.0f, releaseSec_ = 0.0f;
+    bool hasAttack_ = false, hasDecay_ = false, hasRelease_ = false;
     Stage stage_ = Stage::Idle;
 
     // Curve shaping for attack & release segments.
@@ -130,7 +139,12 @@ private:
     float level_ = 0.0f;
     float attackRate_ = 0.0f;
     float releaseCoef_ = 0.0f;
+    // Times in seconds, as AdsrEnvelope.
+    float attackSec_ = 0.0f, releaseSec_ = 0.0f;
+    bool hasAttack_ = false, hasRelease_ = false;
     Stage stage_ = Stage::Idle;
+
+    void applyTimes();
 };
 
 } // namespace ideath

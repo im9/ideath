@@ -18,11 +18,15 @@ public:
     Polyphony() { prepare(44100.0f); }
 
     /// Allocate voice pool and initialize all voices (at least one).
+    /// Settings are kept; voices added to the pool get the same ones.
     void prepare(float sampleRate, int maxVoices = kDefaultMaxVoices);
     void reset();
 
     // --- Note control ---
     /// Trigger a note. Allocates an idle voice (or steals the oldest if full).
+    /// With portamento set, the note glides from the last note played,
+    /// whichever voice played it (the first after prepare() / reset()
+    /// starts on its own pitch).
     void noteOn(float freqHz, float velocity = 1.0f);
 
     /// Release all voices matching this frequency.
@@ -71,6 +75,10 @@ private:
     // Track allocation order for voice stealing (oldest first)
     std::vector<uint64_t> voiceAge_;
     uint64_t ageCounter_ = 0;
+
+    // The last note played: where the next note's portamento starts.
+    float lastNoteFreq_ = 0.0f;
+    bool hasLastNote_ = false;
 };
 
 } // namespace ideath

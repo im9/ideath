@@ -24,6 +24,9 @@ public:
     void reset();
 
     // --- Note control ---
+    /// Starts a note.  With portamento set, the pitch glides from the
+    /// previous note's; the first note after prepare() / reset() starts on
+    /// its own pitch unless glideFrom() named one.
     void noteOn(float freqHz, float velocity = 1.0f);
     void noteOff();
 
@@ -61,6 +64,11 @@ public:
 
     // --- Portamento ---
     void setPortamento(float timeSec);
+    /// The pitch the next noteOn() glides from, in place of the previous
+    /// note's (Polyphony passes the last note played to the fresh voice it
+    /// takes).  A sounding note keeps its pitch.  Cleared by reset();
+    /// non-finite values are ignored.
+    void glideFrom(float freqHz);
 
     // --- BitCrusher ---
     // Heard only while engaged: bit depth below 32 or a downsample rate below
@@ -81,12 +89,15 @@ private:
 
     // Signal chain components
     Oscillator osc_;
-    Wavetable wt_;
+    Wavetable wt_ = Wavetable::sawTable(); // a loaded table survives prepare()
     Noise noise_;
     AdsrEnvelope env_;
     SVFilter filter_;
     LFO lfo_;
     Portamento porta_;
+    bool hasPitch_ = false; // false: the next note starts on its own pitch
+    float glideStart_ = 0.0f;   // glideFrom() pitch, taken by the next noteOn
+    bool hasGlideStart_ = false;
     BitCrusher crush_;
 
     // Filter state

@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/Polyphony.h>
+#include <cstring>
 #include <cmath>
 #include <vector>
 
@@ -324,6 +325,105 @@ TEST_CASE("Polyphony: reset clears all voices", "[poly]")
     REQUIRE_THAT(poly.process(), WithinAbs(0.0f, 1e-9f));
 }
 
+// Rising zero crossings of the saw (2·phase − 1 rises through 0 at phase
+// 0.5 of each cycle), counted between consecutive samples: n samples span
+// n − 1 phase steps.  A voice starts each note from phase 0 (Polyphony
+// resets the voice it takes), so a window of C cycles from the note start
+// holds floor(C + 0.5) of them; one of C cycles from any phase holds
+// floor(C) or ceil(C).
+static int risingCrossings(ideath::Polyphony& p, int n)
+{
+    int count = 0;
+    float prev = p.process();
+    for (int i = 1; i < n; ++i)
+    {
+        const float s = p.process();
+        // An exact 0 (the envelope at 0, e.g. the retrigger fade's end)
+        // is not a crossing: compare against the last non-zero sample.
+        if (s == 0.0f) continue;
+        if (prev < 0.0f && s > 0.0f) ++count;
+        prev = s;
+    }
+    return count;
+}
+
+TEST_CASE("Polyphony: portamento glides from the previous note", "[poly]")
+{
+    // A note glides from the last note played, whichever voice played it
+    // (the new note's voice is reset first).  The 220 Hz note is released
+    // and rings out (release 1 ms) so only the 880 Hz voice sounds.
+    // 220 → 880 Hz with portamento 0.1 s (coef = 5/4410): the first 441
+    // samples cover (880·441 − 660·(1 − e^−0.5)/coef)/44 100 ≈ 3.61 cycles
+    // from phase 0 → 4 rising crossings; without the glide 8.8 → 9.
+    // tanh keeps the sign, so the mix crosses where the voice does.
+    ideath::Polyphony poly;
+    poly.prepare(kSampleRate, 4);
+    poly.setAttack(0.001f);
+    poly.setSustain(1.0f);
+    poly.setRelease(0.001f);
+    poly.setPortamento(0.1f);
+
+    poly.noteOn(220.0f);
+    for (int i = 0; i < 4410; ++i) poly.process();
+    poly.noteOff(220.0f);
+    for (int i = 0; i < 4410; ++i) poly.process();
+    REQUIRE_FALSE(poly.hasActiveVoices());
+
+    poly.noteOn(880.0f);
+    REQUIRE(risingCrossings(poly, 441) == 4);
+
+    // The glide ends on the note: 0.2 s later the remaining distance is
+    // 660·e^−10 = 0.03 Hz, so 2205 samples (2204 steps) hold
+    // 2204·880/44 100 = 43.98 cycles from some phase → 43 or 44 crossings
+    // (a note left at 220 Hz would give 10 or 11).
+    for (int i = 0; i < 8820; ++i) poly.process();
+    const int settled = risingCrossings(poly, 2205);
+    REQUIRE(settled >= 43);
+    REQUIRE(settled <= 44);
+}
+
+TEST_CASE("Polyphony: a stolen voice glides from the note it cut", "[poly]")
+{
+    // One voice: the 880 Hz note steals the held 220 Hz one, whose voice is
+    // reset (phase 0) and given 220 Hz to glide from → 3.61 cycles in the
+    // first 441 samples → 4 crossings (instant: 8.8 → 9), as above.
+    ideath::Polyphony poly;
+    poly.prepare(kSampleRate, 1);
+    poly.setAttack(0.001f);
+    poly.setSustain(1.0f);
+    poly.setPortamento(0.1f);
+
+    poly.noteOn(220.0f);
+    for (int i = 0; i < 4410; ++i) poly.process();
+    poly.noteOn(880.0f);
+    REQUIRE(poly.getActiveVoiceCount() == 1);
+    REQUIRE(risingCrossings(poly, 441) == 4);
+}
+
+TEST_CASE("Polyphony: the first note after prepare or reset starts on its pitch", "[poly]")
+{
+    // Nothing to glide from: 440 Hz from phase 0 for 441 samples (440 steps)
+    // is 4.39 cycles → 4 crossings (a glide up from 0 Hz would cover 0.94
+    // → 1).
+    ideath::Polyphony poly;
+    poly.prepare(kSampleRate, 4);
+    poly.setAttack(0.001f);
+    poly.setSustain(1.0f);
+    poly.setRelease(0.001f);
+    poly.setPortamento(0.1f);
+
+    poly.noteOn(440.0f);
+    REQUIRE(risingCrossings(poly, 441) == 4);
+
+    // reset() forgets the last note (and keeps the portamento time): a
+    // 110 Hz note before it does not make the next 440 Hz note glide.
+    poly.noteOn(110.0f);
+    for (int i = 0; i < 4410; ++i) poly.process();
+    poly.reset();
+    poly.noteOn(440.0f);
+    REQUIRE(risingCrossings(poly, 441) == 4);
+}
+
 TEST_CASE("Polyphony: chord is louder than single note", "[poly]")
 {
     // Single voice: RMS_single ≈ 0.488 (see header derivation).
@@ -427,5 +527,43 @@ TEST_CASE("Polyphony: a default-constructed instance runs as one prepared at 44.
     {
         auto run = [](auto& p) { return p.process(); };
         REQUIRE(run(a) == run(b));
+    }
+}
+
+TEST_CASE("Polyphony: prepare with more voices gives them the pool's settings", "[poly]")
+{
+    // Voices added by prepare() start as copies of the pool's first voice,
+    // and every voice keeps its settings across the new rate (Voice
+    // prepare re-derives them), so a pool configured with 2 voices at
+    // 44.1 kHz and then prepared with 4 at 48 kHz matches one prepared with
+    // 4 at 48 kHz and then configured, bit for bit.  The 4-note chord puts
+    // notes on the added voices.
+    static const float table[8] = { -1.0f, -0.5f, 0.9f, 0.2f, 0.7f, -0.3f, 0.1f, -0.8f };
+    auto configure = [](ideath::Polyphony& p) {
+        p.setSource(ideath::Voice::Source::Wavetable);
+        p.setWavetableNormalized(table, 8);
+        p.setAttack(0.05f); p.setDecay(0.2f); p.setSustain(0.4f); p.setRelease(0.3f);
+        p.setFilter(ideath::Voice::FilterType::Lowpass, 900.0f, 3.0f);
+        p.setLfoRate(6.0f); p.setLfoPitchDepth(0.7f);
+        p.setPortamento(0.05f);
+        p.setBitDepth(6); p.setDownsampleRate(8000.0f);
+    };
+    ideath::Polyphony a, b;
+    a.prepare(kSampleRate, 2);
+    configure(a);
+    a.prepare(48000.0f, 4);
+    b.prepare(48000.0f, 4);
+    configure(b);
+    for (float f : { 220.0f, 277.18f, 329.63f, 415.3f })
+    {
+        a.noteOn(f);
+        b.noteOn(f);
+    }
+    REQUIRE(a.getActiveVoiceCount() == 4);
+    for (int i = 0; i < 48000; ++i)
+    {
+        if (i == 30000) { a.allNotesOff(); b.allNotesOff(); }
+        const float x = a.process(), y = b.process();
+        REQUIRE(std::memcmp(&x, &y, sizeof x) == 0);
     }
 }

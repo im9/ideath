@@ -1,5 +1,6 @@
 #include <ideath/Portamento.h>
 #include "NonFinite.h"
+#include <algorithm>
 #include <cmath>
 
 namespace ideath {
@@ -7,20 +8,28 @@ namespace ideath {
 void Portamento::prepare(float sampleRate)
 {
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    updateCoef();
     reset();
 }
 
+// The glide time is a setting and survives reset(), like every other
+// primitive's parameters (a voice reset per note must not lose it).
 void Portamento::reset()
 {
-    current_ = 0.0f;
+    current_ = 0.0;
     target_ = 0.0f;
-    coef_ = 1.0f;
 }
 
 void Portamento::setTime(float timeSec)
 {
     if (std::isnan(timeSec)) return;
-    if (timeSec <= 0.0f)
+    timeSec_ = std::max(timeSec, 0.0f);
+    updateCoef();
+}
+
+void Portamento::updateCoef()
+{
+    if (timeSec_ <= 0.0f)
     {
         coef_ = 1.0; // instant
         return;
@@ -30,7 +39,7 @@ void Portamento::setTime(float timeSec)
     // coef = 1 - exp(-5 / (time * sampleRate)) per sample, through expm1 so
     // long times keep their precision.  An infinite time gives coef 0: the
     // value holds.
-    const double samples = static_cast<double>(timeSec) * sampleRate_;
+    const double samples = static_cast<double>(timeSec_) * sampleRate_;
     coef_ = -std::expm1(-5.0 / samples);
 }
 
