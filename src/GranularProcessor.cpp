@@ -1,4 +1,5 @@
 #include <ideath/GranularProcessor.h>
+#include "NonFinite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,11 +18,11 @@ constexpr float kSeamFadeSeconds = 0.002f;
 
 void GranularProcessor::prepare(float sampleRate, int bufferLengthSamples)
 {
-    // SR must be positive; buffer must be long enough that the modulo
-    // arithmetic in renderGrain() is well-defined.  16 samples is an
-    // arbitrary floor — anything shorter than a grain is unusable
-    // musically, and we want to avoid 0-length corner cases.
-    sampleRate_ = std::max(sampleRate, 1.0f);
+    // Buffer must be long enough that the modulo arithmetic in renderGrain()
+    // is well-defined.  16 samples is an arbitrary floor — anything shorter
+    // than a grain is unusable musically, and we want to avoid 0-length
+    // corner cases.
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     bufferSize_ = std::max(bufferLengthSamples, 16);
     buffer_.assign(static_cast<size_t>(bufferSize_), 0.0f);
     reset();
@@ -46,6 +47,9 @@ void GranularProcessor::writeSample(float input)
         return;
     if (bufferSize_ <= 0)
         return;
+    // A non-finite sample is written as silence: under SOS it would stay
+    // in the ring, and grains would read it either way.
+    input = detail::finiteOrZero(input);
     float& slot = buffer_[static_cast<size_t>(writePos_)];
     // SOS turns the ring into a feedback path, hence the denormal guard.  The
     // overwrite path stays a plain copy: the guard and the 0 · existing term
@@ -61,6 +65,7 @@ void GranularProcessor::writeSample(float input)
 
 void GranularProcessor::setGrainRate(float hz)
 {
+    if (std::isnan(hz)) return;
     // Clamp to [0, sampleRate].  Negative becomes 0 (no spawn).  Above
     // sampleRate the spawn-per-sample saturates the pool; capping at SR
     // avoids surprising behaviour from grainRate > sampleRate (which would
@@ -70,6 +75,7 @@ void GranularProcessor::setGrainRate(float hz)
 
 void GranularProcessor::setGrainRateKeepingPhase(float hz)
 {
+    if (std::isnan(hz)) return;
     const float newRate = std::clamp(hz, 0.0f, sampleRate_);
     // timer · rate is the fraction of the period still to go; keep it.  The
     // ratio is formed first so an unchanged rate gives exactly 1 (x / x = 1
@@ -90,6 +96,7 @@ void GranularProcessor::setGrainRateKeepingPhase(float hz)
 
 void GranularProcessor::setGrainSize(float seconds)
 {
+    if (std::isnan(seconds)) return;
     // 0.1 ms floor matches the test-suite expectation that 1 ms grains are
     // legal but degenerate; 1 s ceiling is musically reasonable and avoids
     // grains that outlive the buffer.
@@ -98,6 +105,7 @@ void GranularProcessor::setGrainSize(float seconds)
 
 void GranularProcessor::setPitchSpread(float semitones)
 {
+    if (std::isnan(semitones)) return;
     // Allow up to ±24 semitones — two octaves either side.  Beyond that
     // the varispeed read aliases badly and grain envelopes start
     // overlapping in ways that no longer sound like granular synthesis.
@@ -106,6 +114,7 @@ void GranularProcessor::setPitchSpread(float semitones)
 
 void GranularProcessor::setPitchOffset(float semitones)
 {
+    if (std::isnan(semitones)) return;
     // Bipolar transposition centre.  Same ±24 st range as pitchSpread_ so
     // the combined semis window (offset ± spread) stays inside ±48 st;
     // beyond that the varispeed read aliases badly for the same reasons
@@ -122,6 +131,7 @@ void GranularProcessor::setPositionScatter(float amount)
 
 void GranularProcessor::setReadWindow(float nearOffset01, float farOffset01)
 {
+    if (std::isnan(nearOffset01) || std::isnan(farOffset01)) return;
     float n = std::clamp(nearOffset01, 0.0f, 1.0f);
     float f = std::clamp(farOffset01, 0.0f, 1.0f);
     // Canonicalise: if the caller passes them reversed (e.g. from a UI whose
@@ -139,6 +149,7 @@ void GranularProcessor::setFreeze(bool on)
 
 void GranularProcessor::setSos(float amount01)
 {
+    if (std::isnan(amount01)) return;
     sos_ = std::clamp(amount01, 0.0f, 1.0f);
 }
 
@@ -173,7 +184,10 @@ void GranularProcessor::snapshotGrains(GrainSnapshot* out) const
     {
         const Grain& g = grains_[i];
         out[i].active   = g.active;
-        out[i].readPos  = g.readPos;
+        // The index rounded to float can land on bufferSize itself (a
+        // double one hair below it); keep the documented [0, bufferSize).
+        out[i].readPos  = std::min(static_cast<float>(g.readPos),
+                                   std::nextafter(static_cast<float>(bufferSize_), 0.0f));
         out[i].envPhase = g.envPhase;
         out[i].pitch    = g.pitch;
     }
@@ -235,17 +249,18 @@ void GranularProcessor::trySpawnGrain()
     // — this preserves determinism across all readWindow configurations,
     // including the equivalence setPositionScatter(x) == setReadWindow(0, x).
     const float u = nextUniform01();
-    const float offset = (readWindowNear_
-                          + u * (readWindowFar_ - readWindowNear_))
-                         * static_cast<float>(bufferSize_);
-    float readPos = static_cast<float>(writePos_) - offset;
-    // Modulo into [0, bufferSize_) — keep it as float for sub-sample
-    // interp.  std::floor on a negative float gives the correct positive
+    const double offset = static_cast<double>(readWindowNear_
+                                              + u * (readWindowFar_ - readWindowNear_))
+                          * static_cast<double>(bufferSize_);
+    double readPos = static_cast<double>(writePos_) - offset;
+    // Modulo into [0, bufferSize_), kept fractional for the interpolated
+    // read.  std::floor on a negative value gives the correct positive
     // remainder after the add-back.
+    const double bsd = static_cast<double>(bufferSize_);
+    readPos -= bsd * std::floor(readPos / bsd);
+    if (readPos < 0.0) readPos += bsd;     // guard against fp drift
+    if (readPos >= bsd) readPos -= bsd;
     const float bs = static_cast<float>(bufferSize_);
-    readPos -= bs * std::floor(readPos / bs);
-    if (readPos < 0.0f) readPos += bs;     // guard against fp drift
-    if (readPos >= bs)  readPos -= bs;
 
     // Grain size in samples; envelope advances 1/N per sample.
     const float grainSamples = std::max(grainSize_ * sampleRate_, 1.0f);
@@ -273,10 +288,12 @@ float GranularProcessor::reverseSeamGain(const Grain& g) const
     // buffer_[writePos_] (oldest).  `ahead` is how far the read point sits
     // past the oldest sample; the two-point read straddles the seam once
     // `ahead` exceeds bufferSize - 1, where the distance below goes negative.
-    const float bs = static_cast<float>(bufferSize_);
-    float ahead = g.readPos - static_cast<float>(writePos_);
-    if (ahead < 0.0f) ahead += bs;
-    const float t = std::min(ahead, bs - 1.0f - ahead) * g.seamFadeInv;
+    // In double, like the read position: in float the distance would move
+    // in steps of 0.25–0.5 samples in a buffer of millions.
+    const double bs = static_cast<double>(bufferSize_);
+    double ahead = g.readPos - static_cast<double>(writePos_);
+    if (ahead < 0.0) ahead += bs;
+    const float t = static_cast<float>(std::min(ahead, bs - 1.0 - ahead) * g.seamFadeInv);
     if (t <= 0.0f) return 0.0f;
     if (t >= 1.0f) return 1.0f;
     return t * t * (3.0f - 2.0f * t);
@@ -285,7 +302,7 @@ float GranularProcessor::reverseSeamGain(const Grain& g) const
 float GranularProcessor::renderGrain(Grain& g) const
 {
     // Linear-interpolated ring-buffer read at g.readPos.
-    const float bs = static_cast<float>(bufferSize_);
+    const double bs = static_cast<double>(bufferSize_);
     int i0 = static_cast<int>(g.readPos);
     // Robust against fp edge cases where readPos sits a touch below 0 or
     // a touch above bufferSize from upstream arithmetic.
@@ -293,7 +310,7 @@ float GranularProcessor::renderGrain(Grain& g) const
     else if (i0 >= bufferSize_) i0 %= bufferSize_;
     int i1 = i0 + 1;
     if (i1 >= bufferSize_) i1 -= bufferSize_;
-    const float frac = g.readPos - std::floor(g.readPos);
+    const float frac = static_cast<float>(g.readPos - std::floor(g.readPos));
     const float s0 = buffer_[static_cast<size_t>(i0)];
     const float s1 = buffer_[static_cast<size_t>(i1)];
     const float sample = s0 + frac * (s1 - s0);
@@ -307,12 +324,12 @@ float GranularProcessor::renderGrain(Grain& g) const
     // Wrap read pos into [0, bufferSize_).  std::floor on the quotient
     // gives the correct positive remainder for both positive and negative
     // readPos.  The two trailing single-step adjustments guard against
-    // float-rounding leaving readPos pinned exactly at bs or one ULP below
-    // 0 (which would otherwise drift indices over time).
-    if (g.readPos >= bs || g.readPos < 0.0f)
+    // rounding leaving readPos pinned exactly at bs or one ULP below 0
+    // (which would otherwise drift indices over time).
+    if (g.readPos >= bs || g.readPos < 0.0)
         g.readPos -= bs * std::floor(g.readPos / bs);
-    if (g.readPos >= bs)  g.readPos -= bs;
-    if (g.readPos < 0.0f) g.readPos += bs;
+    if (g.readPos >= bs) g.readPos -= bs;
+    if (g.readPos < 0.0) g.readPos += bs;
 
     g.envPhase += g.envInc;
     if (g.envPhase >= 1.0f)

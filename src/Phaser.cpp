@@ -1,4 +1,5 @@
 #include <ideath/Phaser.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -22,7 +23,7 @@ static constexpr float kMaxOctavesPerDepth = 2.0f;
 
 void Phaser::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     setRate(rateHz_);  // recompute phaseInc from stored rate
     reset();
 }
@@ -42,6 +43,7 @@ void Phaser::setStages(int n)
 
 void Phaser::setRate(float hz)
 {
+    if (std::isnan(hz)) return;
     // Same LFO range envelope as Chorus — sub-audio only.
     rateHz_   = std::clamp(hz, 0.01f, 20.0f);
     phaseInc_ = rateHz_ / sampleRate_;
@@ -49,26 +51,34 @@ void Phaser::setRate(float hz)
 
 void Phaser::setDepth(float amount)
 {
+    if (std::isnan(amount)) return;
     depth_ = std::clamp(amount, 0.0f, 1.0f);
 }
 
 void Phaser::setCenterHz(float hz)
 {
+    if (std::isnan(hz)) return;
     centerHz_ = std::clamp(hz, 50.0f, 8000.0f);
 }
 
 void Phaser::setFeedback(float amount)
 {
+    if (std::isnan(amount)) return;
     feedback_ = std::clamp(amount, -0.95f, 0.95f);
 }
 
 void Phaser::setMix(float wet)
 {
+    if (std::isnan(wet)) return;
     mix_ = std::clamp(wet, 0.0f, 1.0f);
 }
 
 float Phaser::process(float in)
 {
+    // A non-finite sample is silence: it would otherwise stay in the
+    // stages, even at feedback 0 (tanh(0 · NaN) = NaN).
+    in = detail::finiteOrZero(in);
+
     // 1) Advance LFO and compute the instantaneous per-stage break freq.
     phase_ += phaseInc_;
     phase_ -= std::floor(phase_);
@@ -95,7 +105,7 @@ float Phaser::process(float in)
     //    cascade at fb = 0.9 rings up past ±1.7 under noise excitation.
     //    Analog phasers get this bound for free from op-amp saturation, so
     //    the soft-limit is faithful to the reference topology and keeps
-    //    the documented ±1.0 output ceiling.
+    //    the documented ±2.0 output ceiling.
     float x = in + std::tanh(feedback_ * lastOut_);
 
     // 4) N allpass stages in series.  Direct-form-I first-order:

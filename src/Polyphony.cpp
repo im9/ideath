@@ -1,4 +1,5 @@
 #include "ideath/Polyphony.h"
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -7,14 +8,16 @@ namespace ideath {
 
 void Polyphony::prepare(float sampleRate, int maxVoices)
 {
-    sampleRate_ = sampleRate;
-    maxVoices_ = maxVoices;
-    voices_.resize(static_cast<size_t>(maxVoices));
-    voiceAge_.resize(static_cast<size_t>(maxVoices), 0);
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    // At least one voice: with none, findVoiceForNote() would return index
+    // 0 of an empty pool (and a negative count would throw in resize()).
+    maxVoices_ = std::max(1, maxVoices);
+    voices_.resize(static_cast<size_t>(maxVoices_));
+    voiceAge_.resize(static_cast<size_t>(maxVoices_), 0);
     ageCounter_ = 0;
 
     for (auto& v : voices_)
-        v.prepare(sampleRate);
+        v.prepare(sampleRate_);
 }
 
 void Polyphony::reset()
@@ -50,6 +53,9 @@ int Polyphony::findVoiceForNote() const
 
 void Polyphony::noteOn(float freqHz, float velocity)
 {
+    // Dropped before a voice is taken: Voice ignores the note anyway, and
+    // stealing a voice for it would cut a sounding note.
+    if (!std::isfinite(freqHz) || !std::isfinite(velocity)) return;
     int idx = findVoiceForNote();
     auto& v = voices_[static_cast<size_t>(idx)];
     v.reset(); // clean slate for stolen voices

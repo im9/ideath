@@ -33,7 +33,8 @@ class PeakLimiter
 public:
     PeakLimiter();
 
-    /// Initialize with sample rate, allocate buffers, call reset().
+    /// Initialize with sample rate, allocate buffers, call reset().  The
+    /// threshold, release and lookahead (in seconds) are kept.
     void prepare(float sampleRate);
 
     /// Clear all buffers and reset to initial state.
@@ -60,6 +61,7 @@ public:
     float getGainReductionDb() const;
 
 private:
+    void applyLookahead();
     /// Steps 1–5 above for one input peak magnitude; advances the shared
     /// write index.  Returns the gain for the sample leaving the delay.
     float computeGain(float peak);
@@ -67,6 +69,8 @@ private:
 
     float sampleRate_ = 44100.0f;
     float thresholdLinear_ = 1.0f;
+    float releaseSec_ = 0.1f;     // kept across prepare()
+    float lookaheadSec_ = 0.005f;
     float releaseCoeff_ = 0.0f;
     int lookaheadSamples_ = 0;
     double invLookahead_ = 1.0;

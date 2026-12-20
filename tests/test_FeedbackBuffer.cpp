@@ -621,3 +621,54 @@ TEST_CASE("FeedbackBuffer: 10-second overdub stability at feedback=1", "[feedbac
         REQUIRE(std::fabs(out) <= 100.0f);  // loose — just checking no blow-up
     }
 }
+
+TEST_CASE("FeedbackBuffer: a default-constructed instance runs as one prepared at 44.1 kHz", "[feedbackbuffer]")
+{
+    // The constructor prepares at 44.1 kHz with the default sizes, so an
+    // instance used before its own prepare() is bit-identical to one
+    // prepared there (before, its buffers were empty and the first
+    // process() read out of bounds or stayed silent).
+    ideath::FeedbackBuffer a;
+    ideath::FeedbackBuffer b;
+    b.prepare(kSampleRate);
+    for (ideath::FeedbackBuffer* q : { &a, &b })
+    {
+        auto& p = *q;
+        p.record();
+    }
+    for (int i = 0; i < 4096; ++i)
+    {
+        const float x = std::sin(0.05f * static_cast<float>(i));
+        auto run = [x](auto& p) { return p.process(x); };
+        REQUIRE(run(a) == run(b));
+    }
+}
+
+TEST_CASE("FeedbackBuffer: prepare() at a new rate keeps the settings", "[feedbackbuffer]")
+{
+    // Settings made at 44.1 kHz and then prepare(96 kHz) give the same
+    // instance as prepare(96 kHz) followed by the same settings: times and
+    // frequencies are kept in seconds and Hz and re-derived for the rate,
+    // bit for bit (the same arithmetic on the same values).
+    ideath::FeedbackBuffer a;
+    ideath::FeedbackBuffer b;
+    a.prepare(44100.0f, 0.5f);
+    {
+        auto& p = a;
+        p.setCrossfade(0.02f); p.setFeedback(0.6f);
+    }
+    a.prepare(96000.0f, 0.5f);
+    b.prepare(96000.0f, 0.5f);
+    {
+        auto& p = b;
+        p.setCrossfade(0.02f); p.setFeedback(0.6f);
+    }
+    a.record(); // recording starts after both prepares
+    b.record();
+    for (int i = 0; i < 8192; ++i)
+    {
+        const float x = 0.5f * std::sin(0.03f * static_cast<float>(i));
+        auto run = [x](auto& p) { return p.process(x); };
+        REQUIRE(run(a) == run(b));
+    }
+}

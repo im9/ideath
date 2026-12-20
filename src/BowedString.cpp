@@ -1,4 +1,5 @@
 #include <ideath/BowedString.h>
+#include "NonFinite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -92,8 +93,11 @@ BowedString::Loop BowedString::computeLoop(float sampleRate, float frequency,
 float BowedString::minimumPressure(float sampleRate, float frequency,
                                    float position, float damping)
 {
-    if (!(sampleRate > 0.0f))
-        sampleRate = 44100.0f;
+    // NaN in, NaN out: there is no threshold to compute, and the scan below
+    // turns the arguments into a step count.
+    if (std::isnan(frequency) || std::isnan(position) || std::isnan(damping))
+        return std::numeric_limits<float>::quiet_NaN();
+    sampleRate = detail::sanitizeSampleRate(sampleRate, 44100.0f);
     const Loop l = computeLoop(sampleRate, frequency, position, damping);
     const double f  = std::clamp(frequency, kMinFreq, std::max(kMinFreq, sampleRate * 0.45f));
     const double beta = std::clamp(position, kMinPosition, kMaxPosition);
@@ -211,7 +215,7 @@ float BowedString::minimumPressure() const
 
 void BowedString::prepare(float sampleRate)
 {
-    sampleRate_ = (sampleRate > 0.0f) ? sampleRate : 44100.0f;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
 
     // Both buffers hold up to one period at the lowest pitch plus the
     // interpolation neighbour; round up to a power of two for masking.
@@ -238,6 +242,7 @@ void BowedString::reset()
 
 void BowedString::setFrequency(float hz)
 {
+    if (std::isnan(hz)) return;
     const float clamped = std::clamp(hz, kMinFreq, std::max(kMinFreq, sampleRate_ * 0.45f));
     if (clamped == frequency_)
         return;
@@ -247,16 +252,19 @@ void BowedString::setFrequency(float hz)
 
 void BowedString::setBowVelocity(float v)
 {
+    if (std::isnan(v)) return;
     bowVelocity_ = std::clamp(v, -1.0f, 1.0f);
 }
 
 void BowedString::setPressure(float p)
 {
+    if (std::isnan(p)) return;
     pressure_ = std::clamp(p, 0.0f, 1.0f);
 }
 
 void BowedString::setPosition(float p)
 {
+    if (std::isnan(p)) return;
     const float clamped = std::clamp(p, kMinPosition, kMaxPosition);
     if (clamped == position_)
         return;
@@ -266,6 +274,7 @@ void BowedString::setPosition(float p)
 
 void BowedString::setDamping(float d)
 {
+    if (std::isnan(d)) return;
     const float clamped = std::clamp(d, 0.0f, 1.0f);
     if (clamped == damping_)
         return;

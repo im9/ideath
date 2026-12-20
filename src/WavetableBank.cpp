@@ -1,4 +1,5 @@
 #include <ideath/WavetableBank.h>
+#include "NonFinite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -65,8 +66,6 @@ int log2Int(int n)
 
 bool isPowerOfTwo(int n) { return n > 0 && (n & (n - 1)) == 0; }
 
-float finiteOrZero(float x) { return std::isfinite(x) ? x : 0.0f; }
-
 void bitReverse(std::complex<float>* a, int n)
 {
     for (int i = 1, j = 0; i < n; ++i)
@@ -120,7 +119,7 @@ WavetableBank::WavetableBank(int maxFrames)
 
 void WavetableBank::prepare(float sampleRate)
 {
-    sampleRate_ = (sampleRate > 0.0f && std::isfinite(sampleRate)) ? sampleRate : 44100.0f;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     setSwapTime(swapTime_);
     reset();
 }
@@ -133,7 +132,8 @@ void WavetableBank::reset()
 
 void WavetableBank::setSwapTime(float seconds)
 {
-    swapTime_ = (seconds >= 0.0f) ? std::min(seconds, 1.0f) : 0.0f; // NaN → 0
+    if (!std::isnan(seconds))
+        swapTime_ = std::clamp(seconds, 0.0f, 1.0f);
     swapSamples_ = static_cast<int>(std::lround(swapTime_ * sampleRate_));
 }
 
@@ -257,7 +257,7 @@ bool WavetableBank::setFrameSamples(int frame, const float* samples, int length)
     char* dst = sourceBytes(frame);
     for (int i = 0; i < length; ++i)
     {
-        const float x = finiteOrZero(samples[i]);
+        const float x = detail::finiteOrZero(samples[i]);
         std::memcpy(dst + sizeof(float) * static_cast<size_t>(i), &x, sizeof(float));
     }
     sources_[static_cast<size_t>(frame)] = Source::Samples;
@@ -274,8 +274,8 @@ bool WavetableBank::setFrameHarmonics(int frame, const float* amplitudes, const 
     char* dst = sourceBytes(frame);
     for (int i = 0; i < kMaxHarmonics; ++i)
     {
-        const float a = (i < n) ? finiteOrZero(amplitudes[i]) : 0.0f;
-        const float p = (i < n && phases != nullptr) ? finiteOrZero(phases[i]) : 0.0f;
+        const float a = (i < n) ? detail::finiteOrZero(amplitudes[i]) : 0.0f;
+        const float p = (i < n && phases != nullptr) ? detail::finiteOrZero(phases[i]) : 0.0f;
         std::memcpy(dst + sizeof(float) * static_cast<size_t>(i), &a, sizeof(float));
         std::memcpy(dst + sizeof(float) * static_cast<size_t>(kMaxHarmonics + i), &p, sizeof(float));
     }

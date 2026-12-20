@@ -31,7 +31,9 @@ public:
     /// setup so plugin layer has room for wider ensembles.
     static constexpr int kMaxVoices = 8;
 
-    Chorus() = default;
+    /// Prepared at 44.1 kHz (and the default sizes), so an instance is
+    /// usable before its own prepare().
+    Chorus() { prepare(44100.0f); }
 
     void prepare(float sampleRate);
     void reset();
@@ -92,7 +94,8 @@ private:
     int   voiceCount_        = 3;
     float rateHz_            = 0.5f;
     float phaseInc_          = 0.0f;
-    float depthSamples_      = 132.0f;   // ~3 ms @ 44100
+    float depthMs_           = 3.0f;     // kept in ms so prepare() re-derives the samples
+    float depthSamples_      = 132.3f;   // 3 ms @ 44100
     float baseDelaySamples_  = 529.0f;   // ~12 ms @ 44100
     float spread_            = 0.5f;
     float feedback_          = 0.0f;

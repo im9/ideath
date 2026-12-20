@@ -2,6 +2,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/Compressor.h>
 #include <cmath>
+#include <vector>
 
 using Catch::Matchers::WithinAbs;
 
@@ -13,34 +14,33 @@ static float dBtoLin(float dB) { return std::pow(10.0f, dB / 20.0f); }
 // Threshold derivations used throughout this file
 // -----------------------------------------------
 // Compressor per-sample pipeline:
-//   envelope <- one-pole (attack if rising, release if falling) toward |input|
-//               flushed to 0 when < 1e-8 (denormal guard)
-//   envDb     = 20·log10(envelope)  (or -120 if envelope ≤ 1e-6)
+//   envelope <- one-pole toward |input| (attack coef while |input| is above
+//               it, release otherwise)
+//   level    <- one-pole toward envelope (attack coef while envelope is
+//               above it, release otherwise); both flushed to 0 below 1e-8
+//   envDb     = 20·log10(level)  (or -120 if level ≤ 1e-6)
 //   gr (hard-knee, k=0):
 //       gr = 0                               if envDb ≤ T
 //       gr = −(envDb − T)·(1 − 1/R)          if envDb > T
-//   gainDb    <- one-pole toward gr (attack coef if gr < gainDb, else release)
+//   gainDb    = gr  (the detector carries all the ballistics)
 //   out       = input · 10^(gainDb/20) · makeupLinear
 //
-// One-pole coefficient α = exp(−1/(τ·fs)). At N = 10·τ·fs samples the one-pole
-// response is within exp(−10) ≈ 4.5e-5 of its target; combined with a second
-// cascaded pole (envelope feeds gr feeds gainDb) the residual at 20·τ is
-// still well under 1e-3 of a unit-order quantity. Tolerances of 0.01 dB
-// (≈ 1.2e-3 in linear ratio) are therefore safe at the 20τ settling horizon
-// used for the DC tests.
+// Coefficients α = exp(−k/(τ·fs)) with k = 2.1461932, the root of
+// e^−k·(1 + k) = e^−1: two equal one-poles in series reach 1 − e^−u·(1 + u)
+// of a step at u = k·t/τ, so 63.2 % at t = τ, as one one-pole would.  At
+// N = 20·τ·fs samples (u = 42.9) the level is within e^−42.9·43.9 ≈ 1e−17
+// of its target.  Tolerances of 0.01 dB (≈ 1.2e-3 in linear ratio) are
+// therefore safe at the 20τ settling horizon used for the DC tests.
 //
-// Below-threshold invariant: if envelope stays < 10^(T/20) throughout, then
-// gr ≡ 0, gainDb ≡ 0, and output = input · 1 · makeup exactly. Verified by
-// numerical simulation for T=−10, level=−20 dB (peak envelope ≈ 0.095 < 0.316
-// threshold) — max |out − in| = 0 across 10 000 samples.
+// Below-threshold invariant: if the level stays < 10^(T/20) throughout,
+// then gr ≡ 0, gainDb ≡ 0, and output = input · 1 · makeup exactly (both
+// stages are convex mixes of past |input|, so level ≤ max |input|).
 //
-// DC steady-state: for input = 1 (constant), envelope = 1 exactly → envDb = 0
-// → gr = T·(1 − 1/R) dB exactly. Confirms the canonical compressor formula.
-//
-// Sine-wave peak output (|input| = 1): settled envelope has ripple dependent
-// on attack/release/period. Output peak bound by linear gain 10^(gr/20)
-// times 1.5 (generous upper ripple allowance) and 0.7 (lower bound allowing
-// for envelope undershoot) around the analytical steady-state value.
+// DC steady-state: for input = 1 (constant), envelope and level settle at
+// 1 up to the float stall of a one-pole (a step stops rounding toward the
+// target 0.5/(1 − α) float spacings short: 10.5 per stage at 1 ms and
+// 44.1 kHz, 1.3e−6 relative over both) → envDb ≈ 0 (1e−5 dB) → gr =
+// T·(1 − 1/R) dB. Confirms the canonical compressor formula.
 
 TEST_CASE("Compressor: signal below threshold passes through (bit-exact)", "[comp]")
 {
@@ -65,11 +65,11 @@ TEST_CASE("Compressor: signal below threshold passes through (bit-exact)", "[com
 
 TEST_CASE("Compressor: DC steady-state gain reduction matches -(L−T)(1−1/R)", "[comp]")
 {
-    // For DC input 1.0, envelope = 1 exactly after settling → envDb = 0.
+    // For DC input 1.0, level = 1 after settling → envDb = 0.
     // gr = −(0 − T)·(1 − 1/R) = T·(1 − 1/R) dB.
-    // 20·τ_a = 20 ms = 882 samples gives residual < 2·exp(−20) ≈ 4e-9 dB
-    // (cascaded envelope + gainDb one-poles, same attack coef). 0.01 dB
-    // tolerance is ~6 orders of magnitude conservative.
+    // 20·τ_a = 20 ms = 882 samples leaves the level e^−42.9·43.9 ≈ 1e−17
+    // below 1, plus the float stall (1e−5 dB, header). 0.01 dB tolerance is
+    // far above both.
     for (float ratio : { 2.0f, 4.0f, 10.0f, 100.0f })
     {
         ideath::Compressor comp;
@@ -91,11 +91,22 @@ TEST_CASE("Compressor: DC steady-state gain reduction matches -(L−T)(1−1/R)"
 
 TEST_CASE("Compressor: sine above threshold reduced to analytical range", "[comp]")
 {
-    // 0 dB sine at threshold=−20, ratio=4 → gr_ss = −15 dB → linear 0.178.
-    // With finite attack/release the envelope ripples, so peak output can
-    // overshoot the steady-state compressed level. Allow 1.5× (ripple
-    // upward) and 0.7× (envelope trough releasing gainDb but gainDb
-    // typically doesn't fully recover within one sample) around 0.178.
+    // 0 dB sine at threshold=−20, ratio=4: gain = 10^−0.75 · L^−0.75 for a
+    // detector level L (0.1778 at L = 1).  Bounds on L in steady state
+    // (attack 1 ms, release 50 ms, 44.1 kHz: per-stage a = e^(−k/44.1) =
+    // 0.95250, r = e^(−k/2205) = 0.999027):
+    //   - L ≤ 1: both stages are convex mixes of past |x| ≤ 1, so gain ≥
+    //     0.1778, and the sample nearest each peak has |x| ≥ cos(π·440/44100)
+    //     = 0.99951 → maxOut ≥ 0.99951 · 0.1778.
+    //   - L ≥ 0.8399: around each peak 9 consecutive samples have |x| ≥
+    //     cos(2π·440·4.5/44100) = 0.96047, lifting the envelope to
+    //     E ≥ 0.96047·(1 − a⁹) + a⁹·E_prev; between those windows it sags
+    //     at most r^51 (half a period is 50.1 samples).  The fixed point
+    //     E = 0.96047·(1 − a⁹)/(1 − a⁹·r^51) = 0.88269 is reached
+    //     geometrically (ratio a⁹·r^51 = 0.61 a period, 88 periods of
+    //     settling), so the envelope — and the level, a convex mix of it —
+    //     stays ≥ 0.88269·r^51 = 0.83995 → gain ≤ 1.1398 · 0.1778.
+    // The bounds get 1e−4 relative for float rounding of the gain.
     ideath::Compressor comp;
     comp.prepare(kSampleRate);
     comp.setThreshold(-20.0f);
@@ -116,8 +127,8 @@ TEST_CASE("Compressor: sine above threshold reduced to analytical range", "[comp
     }
 
     const float expected = dBtoLin(-15.0f); // 0.178
-    REQUIRE(maxOut > expected * 0.7f);       // > 0.125
-    REQUIRE(maxOut < expected * 1.5f);       // < 0.267
+    REQUIRE(maxOut >= expected * 0.99951f * (1.0f - 1e-4f));
+    REQUIRE(maxOut <= expected * 1.1398f * (1.0f + 1e-4f));
 }
 
 TEST_CASE("Compressor: higher ratio compresses more (analytical peaks)", "[comp]")
@@ -187,15 +198,16 @@ TEST_CASE("Compressor: getGainReductionDb — 0 at silence, -15 dB under 0 dB si
     for (int i = 0; i < 200; ++i) comp.process(0.0f);
     REQUIRE(comp.getGainReductionDb() == 0.0f);
 
-    // After 200 ms of 0 dB sine, gainDb oscillates around the steady state
-    // −15 dB. Range [−17, −12] bounds the ripple observed analytically
-    // (envelope ≈ 0.95 ± 0.05 → gainDb ≈ −15 ± 2).
+    // After 200 ms of 0 dB sine the detector level lies in [0.83995, 1]
+    // (derivation in "sine above threshold reduced to analytical range",
+    // same settings), so gainDb = −(20·log10 L + 20)·0.75 lies in
+    // [−15, −13.864]; 1e−3 dB covers float rounding of log10.
     for (int i = 0; i < 8820; ++i)
         comp.process(std::sin(kPi * 2.0f * 440.0f * i / kSampleRate));
     const float gr = comp.getGainReductionDb();
     INFO("gainDb = " << gr);
-    REQUIRE(gr < -12.0f);
-    REQUIRE(gr > -17.0f);
+    REQUIRE(gr <= -13.864f + 1e-3f);
+    REQUIRE(gr >= -15.0f - 1e-3f);
 }
 
 TEST_CASE("Compressor: ratio=1 passes signal bit-exact", "[comp]")
@@ -269,10 +281,12 @@ TEST_CASE("Compressor: release is slower than attack", "[comp]")
     // of steady-state (−7.5 dB) during attack is dominated by the 1 ms
     // attack; time to recover back through −7.5 dB after silence is
     // dominated by the 50 ms envelope release (envDb stays above threshold
-    // until envelope decays below 0.1). Analytical sim: attack ≈ 59
-    // samples, release ≈ 4451 samples — ratio ≈ 75. Require > 10× to
-    // catch a swapped attack/release bug while tolerating implementation
-    // variance.
+    // until the level decays below 0.1). gr = −7.5 dB at envDb = −10 dB,
+    // level 0.3162: attack where 1 − e^−u·(1 + u) = 0.3162, u = 1.142,
+    // t = u/k·τ_a = 0.532·44.1 ≈ 23 samples; release where e^−u·(1 + u) =
+    // 0.3162, u = 2.365, t = 1.102·2205 ≈ 2429 samples — ratio ≈ 104.
+    // Require > 10× to catch a swapped attack/release bug while tolerating
+    // implementation variance.
     ideath::Compressor comp;
     comp.prepare(kSampleRate);
     comp.setThreshold(-20.0f);
@@ -302,6 +316,95 @@ TEST_CASE("Compressor: release is slower than attack", "[comp]")
     REQUIRE(attackSamples  < 20000);
     REQUIRE(releaseSamples < 500000);
     REQUIRE(releaseSamples > 10 * attackSamples);
+}
+
+TEST_CASE("Compressor: a step in level reaches 63 % in the attack and release times", "[comp]")
+{
+    // Two equal one-poles in series, coefficient c = e^(−k/(τ·sr)), from
+    // rest: after n samples of a unit step up the level is
+    //   1 − cⁿ − n·(1 − c)·cⁿ
+    // and after n samples of silence from a settled unit level
+    //   cⁿ·(1 + n·(1 − c)),
+    // the sampled 1 − e^−u·(1 + u) and e^−u·(1 + u) at u ≈ k·n/(τ·sr): at
+    // n = τ·sr they are 63.2 % up and 36.8 % down, as one one-pole would be
+    // (n·(1 − c) falls short of k by k²/(2τ·sr), 0.5 % at 480 samples).  At
+    // 48 kHz, attack 10 ms (480 samples), release 100 ms (4800), T −20, R 4,
+    // gr = −(20·log10 level + 20)·0.75.  Float error: coefficient and step
+    // rounding in two stages compound to ≤ 4·n·2^−24 relative in the level,
+    // 1.1e−4 after 480 steps and 1.1e−3 after 4800, i.e. ≤ 7.5e−4 and 7.5e−3
+    // dB of gr (8.686 dB per unit relative × 0.75).  Tolerances 2e−3 and
+    // 1e−2 dB.  A single stage at the same coefficients would sit 2.2 dB
+    // and 7.5 dB away (levels 1 − cⁿ and cⁿ).
+    constexpr float kRate = 48000.0f;
+    constexpr double k = 2.1461932;
+    ideath::Compressor comp;
+    comp.prepare(kRate);
+    comp.setThreshold(-20.0f);
+    comp.setRatio(4.0f);
+    comp.setAttack(0.01f);
+    comp.setRelease(0.1f);
+    auto grOf = [](double level) { return -(20.0 * std::log10(level) + 20.0) * 0.75; };
+
+    const int na = 480;
+    const double ca = std::exp(-k / na);
+    for (int i = 0; i < na; ++i)
+        comp.process(1.0f);
+    const double up = 1.0 - std::pow(ca, na) - na * (1.0 - ca) * std::pow(ca, na);
+    REQUIRE_THAT(comp.getGainReductionDb(), WithinAbs(grOf(up), 2e-3));
+
+    // Settled at DC 1 up to the float stall (each stage 0.5/(1 − c) = 112
+    // spacings of 2^−24 short: 1.3e−5 relative over both, 1.2e−4 dB of gr;
+    // starting the release that much low moves its result by as much).
+    for (int i = 0; i < 96000; ++i)
+        comp.process(1.0f);
+    REQUIRE_THAT(comp.getGainReductionDb(), WithinAbs(-15.0, 2e-4));
+    const int nr = 4800;
+    const double cr = std::exp(-k / nr);
+    for (int i = 0; i < nr; ++i)
+        comp.process(0.0f);
+    const double down = std::pow(cr, nr) * (1.0 + nr * (1.0 - cr));
+    REQUIRE_THAT(comp.getGainReductionDb(), WithinAbs(grOf(down), 1e-2));
+}
+
+TEST_CASE("Compressor: a steady bass tone is not distorted by gain ripple", "[comp]")
+{
+    // Between waveform peaks the peak envelope sags at the release rate,
+    // and the curve turns any sag that reaches the gain into distortion of
+    // the tone.  Requirement: THD (harmonics 2–20) of a 50 Hz sine at the
+    // default times (10 ms / 100 ms, T −20, R 4) at −6 dBFS (14 dB over), at
+    // most −50 dB (0.3 %): 10 dB under the 1 % (−40 dB) commonly taken as
+    // the limit of a clean stage, since a compressor sits on every bass and
+    // kick.  The detector's second stage is what meets it: without it the
+    // envelope's sag reaches the gain directly (−43 dB here).  One second
+    // (50 whole cycles) is analysed after 3 s of settling (30 release
+    // times); the DFT bins are exact at whole cycles.
+    constexpr float kRate = 48000.0f;
+    constexpr double kF = 50.0;
+    ideath::Compressor comp;
+    comp.prepare(kRate);
+    const int settle = 3 * 48000, n = 48000;
+    std::vector<double> y(static_cast<size_t>(n));
+    for (int i = 0; i < settle + n; ++i)
+    {
+        const float x = 0.5f * static_cast<float>(std::sin(2.0 * M_PI * kF * i / kRate));
+        const float out = comp.process(x);
+        if (i >= settle) y[static_cast<size_t>(i - settle)] = out;
+    }
+    double fundamental = 0.0, harmonics = 0.0;
+    for (int h = 1; h <= 20; ++h)
+    {
+        double re = 0.0, im = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const double ph = 2.0 * M_PI * h * kF * (settle + i) / kRate;
+            re += y[static_cast<size_t>(i)] * std::cos(ph);
+            im += y[static_cast<size_t>(i)] * std::sin(ph);
+        }
+        (h == 1 ? fundamental : harmonics) += re * re + im * im;
+    }
+    const double thdDb = 10.0 * std::log10(harmonics / fundamental);
+    INFO("THD " << thdDb << " dB");
+    REQUIRE(thdDb <= -50.0);
 }
 
 TEST_CASE("Compressor: default-constructible and produces finite output", "[comp]")
@@ -466,5 +569,32 @@ TEST_CASE("Compressor: 10-second stability at extreme settings", "[comp][stabili
         REQUIRE(std::isfinite(out));
         REQUIRE(std::fabs(out) <= 2.0f);
         REQUIRE(std::isfinite(comp.getGainReductionDb()));
+    }
+}
+
+TEST_CASE("Compressor: prepare() at a new rate keeps the settings", "[comp]")
+{
+    // Settings made at 44.1 kHz and then prepare(96 kHz) give the same
+    // instance as prepare(96 kHz) followed by the same settings: times and
+    // frequencies are kept in seconds and Hz and re-derived for the rate,
+    // bit for bit (the same arithmetic on the same values).
+    ideath::Compressor a;
+    ideath::Compressor b;
+    a.prepare(44100.0f);
+    {
+        auto& p = a;
+        p.setThreshold(-30.0f); p.setRatio(8.0f); p.setAttack(0.002f); p.setRelease(0.3f); p.setMakeup(6.0f); p.setKnee(6.0f);
+    }
+    a.prepare(96000.0f);
+    b.prepare(96000.0f);
+    {
+        auto& p = b;
+        p.setThreshold(-30.0f); p.setRatio(8.0f); p.setAttack(0.002f); p.setRelease(0.3f); p.setMakeup(6.0f); p.setKnee(6.0f);
+    }
+    for (int i = 0; i < 8192; ++i)
+    {
+        const float x = 0.5f * std::sin(0.03f * static_cast<float>(i));
+        auto run = [x](auto& p) { return p.process(x); };
+        REQUIRE(run(a) == run(b));
     }
 }

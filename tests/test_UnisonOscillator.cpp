@@ -549,3 +549,72 @@ TEST_CASE("UnisonOscillator: per-sample setVoiceCount does not disturb the drift
             REQUIRE(a.getVoiceDriftCents(v) == b.getVoiceDriftCents(v));
     }
 }
+
+TEST_CASE("UnisonOscillator: prepare() at a new rate keeps the settings", "[unison]")
+{
+    // Settings made at 44.1 kHz and then prepare(96 kHz) give the same
+    // instance as prepare(96 kHz) followed by the same settings: times and
+    // frequencies are kept in seconds and Hz and re-derived for the rate,
+    // bit for bit (the same arithmetic on the same values).
+    ideath::UnisonOscillator a;
+    ideath::UnisonOscillator b;
+    a.prepare(44100.0f);
+    {
+        auto& p = a;
+        p.setVoiceCount(5); p.setFrequency(440.0f); p.setDetune(20.0f);
+    }
+    a.prepare(96000.0f);
+    b.prepare(96000.0f);
+    {
+        auto& p = b;
+        p.setVoiceCount(5); p.setFrequency(440.0f); p.setDetune(20.0f);
+    }
+    for (int i = 0; i < 8192; ++i)
+    {
+        auto run = [](auto& p) { return p.process(1.0f); };
+        REQUIRE(run(a) == run(b));
+    }
+}
+
+TEST_CASE("UnisonOscillator: huge drift or detune leaves nothing stuck", "[unison][drift]")
+{
+    // A drift amount of 1e38 cents would make the ratio 2^(1e38 / 1200) =
+    // inf and the interpolation step inf − inf = NaN, which every later
+    // interval carries on.  Amounts stop at kMaxCents (ratio ≤ 2^127).  Back
+    // at 10 cents each voice's drift is within ±10 cents: the LFO is a sine
+    // times the amount, and the lerp between two ratios within ±10 cents
+    // stays within them (1e−3 cents for the float rounding of the ratio,
+    // 2^−24 relative = 1e−4 cents, with margin).
+    ideath::UnisonOscillator u;
+    u.prepare(kSampleRate);
+    u.setVoiceCount(5);
+    u.setFrequency(220.0f);
+    u.setDriftAmount(1e38f);
+    for (int i = 0; i < 256; ++i)
+        REQUIRE(std::isfinite(u.process(1.0f)));
+    u.setDriftAmount(10.0f);
+    for (int i = 0; i < 4410; ++i)
+        REQUIRE(std::isfinite(u.process(1.0f)));
+    for (int v = 0; v < 5; ++v)
+    {
+        INFO("voice " << v);
+        const float c = u.getVoiceDriftCents(v);
+        REQUIRE(std::isfinite(c));
+        REQUIRE(std::fabs(c) <= 10.0f + 1e-3f);
+    }
+
+    // Detune 1e38 at 0 Hz: uncapped, each side voice's frequency is
+    // 0 · inf = NaN, which the oscillator ignores, so those voices keep
+    // sounding at their old pitch.  Capped, every voice is at 0 Hz: its
+    // phase stands still and the output is the same value every sample.
+    u.setDetune(1e38f);
+    u.setFrequency(0.0f);
+    const float held = u.process(1.0f);
+    REQUIRE(std::isfinite(held));
+    for (int i = 0; i < 256; ++i)
+        REQUIRE(u.process(1.0f) == held);
+    u.setDetune(20.0f);
+    u.setFrequency(220.0f);
+    for (int i = 0; i < 4410; ++i)
+        REQUIRE(std::isfinite(u.process(1.0f)));
+}

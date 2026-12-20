@@ -1,7 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/LFO.h>
+#include <algorithm>
 #include <cmath>
+#include <utility>
 #include <set>
 #include <vector>
 
@@ -557,5 +559,67 @@ TEST_CASE("LFO: extreme parameter combinations stay bounded", "[lfo][stability]"
             REQUIRE(s >= 0.0f - 1e-5f);
             REQUIRE(s <= 1.0f + 1e-5f);
         }
+    }
+}
+
+TEST_CASE("LFO: trigger restarts a finished one-shot", "[lfo]")
+{
+    // A finished one-shot, triggered again, runs the same cycle as a fresh
+    // instance triggered once: trigger() zeroes both phases, and with Shape
+    // and Quantize at 0 the sine depends on nothing else, so the outputs
+    // are bit-identical.
+    auto make = [] {
+        ideath::LFO l;
+        l.prepare(kSampleRate);
+        l.setRate(10.0f);
+        l.setWaveform(ideath::LFO::Waveform::Sine);
+        l.setOneShot(true);
+        l.trigger();
+        return l;
+    };
+    ideath::LFO used = make();
+    for (int i = 0; i < 5000; ++i) used.process(); // > 4410: finished
+    REQUIRE(used.isFinished());
+    used.trigger();
+    REQUIRE_FALSE(used.isFinished());
+    ideath::LFO fresh = make();
+    for (int i = 0; i < 4000; ++i) // < 4410: still inside the cycle
+        REQUIRE(used.process() == fresh.process());
+}
+
+TEST_CASE("LFO: turning one-shot off lets a finished LFO run on", "[lfo]")
+{
+    ideath::LFO l;
+    l.prepare(kSampleRate);
+    l.setRate(10.0f);
+    l.setOneShot(true);
+    l.trigger();
+    for (int i = 0; i < 5000; ++i) l.process();
+    REQUIRE(l.isFinished());
+    l.setOneShot(false);
+    REQUIRE_FALSE(l.isFinished());
+    // A quarter period (1102 samples at 10 Hz) on, a running sine has
+    // moved through its peak: from ≈ 0 at the cycle's end to ≈ 1.
+    float peak = 0.0f;
+    for (int i = 0; i < 1103; ++i) peak = std::max(peak, l.process());
+    REQUIRE(peak > 0.99f); // sin(2π · 1102/4410) = 1 − 3e−7
+}
+
+TEST_CASE("LFO: a one-shot holds the end of its cycle", "[lfo]")
+{
+    // The held value is the waveform at phase 1: a saw ends at 2·1 − 1 = +1
+    // and a square in its second half, −1 (both exact in float).
+    for (auto [wave, end] : { std::pair{ ideath::LFO::Waveform::Saw, 1.0f },
+                              std::pair{ ideath::LFO::Waveform::Square, -1.0f } })
+    {
+        ideath::LFO l;
+        l.prepare(kSampleRate);
+        l.setRate(10.0f);
+        l.setWaveform(wave);
+        l.setOneShot(true);
+        l.trigger();
+        for (int i = 0; i < 5000; ++i) l.process();
+        REQUIRE(l.isFinished());
+        REQUIRE(l.process() == end);
     }
 }

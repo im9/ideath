@@ -13,9 +13,11 @@ class Polyphony
 public:
     static constexpr int kDefaultMaxVoices = 16;
 
-    Polyphony() = default;
+    /// Prepared at 44.1 kHz (and the default sizes), so an instance is
+    /// usable before its own prepare().
+    Polyphony() { prepare(44100.0f); }
 
-    /// Allocate voice pool and initialize all voices.
+    /// Allocate voice pool and initialize all voices (at least one).
     void prepare(float sampleRate, int maxVoices = kDefaultMaxVoices);
     void reset();
 

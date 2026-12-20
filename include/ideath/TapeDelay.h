@@ -29,6 +29,8 @@ public:
 
     TapeDelay() { prepare(44100.0f); }
 
+    /// Settings are kept: times and rates in seconds and Hz, re-derived for
+    /// the new rate and maximum delay.
     void prepare(float sampleRate, float maxDelaySec = 2.0f);
     void reset();
 
@@ -103,6 +105,7 @@ private:
     void clearLoop(Loop& loop);
     void applyDiffuseG();
     void startDiffuser();
+    void applyTimes();
     std::pair<float, float> run(float input, bool stereo);
     void writeLoop(Loop& loop, float value);
     void advanceLfos(float& wow, float& flutter, float* wowQ, float* flutterQ);
@@ -129,6 +132,14 @@ private:
     float gTarget_ = 0.0f;    // allpass g asked for
     float gNow_ = 0.0f;       // allpass g in use (glides to gTarget_)
     float diffuseGlide_ = 0.0f;
+
+    // Kept across prepare() in seconds / Hz (as asked, before the clamps
+    // that depend on the rate and the maximum delay).
+    float delaySec_ = 0.0f;
+    float wowDepthSec_ = 0.0f;
+    float wowRateHz_ = 0.3f;
+    float flutterDepthSec_ = 0.0f;
+    float flutterRateHz_ = 4.0f;
 
     float delaySamples_ = 1.0f;
     float feedback_ = 0.0f;

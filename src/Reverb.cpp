@@ -1,4 +1,5 @@
 #include <ideath/Reverb.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -91,18 +92,18 @@ Reverb::Reverb()
 
 void Reverb::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
 
     for (int i = 0; i < kNumCombs; ++i)
     {
-        int len = scaleTuning(kCombTunings[i], sampleRate);
+        int len = scaleTuning(kCombTunings[i], sampleRate_);
         combL_[i].setSize(len);
         combR_[i].setSize(len + kStereoSpread);
     }
 
     for (int i = 0; i < kNumAllpasses; ++i)
     {
-        int len = scaleTuning(kAllpassTunings[i], sampleRate);
+        int len = scaleTuning(kAllpassTunings[i], sampleRate_);
         allpassL_[i].setSize(len);
         allpassR_[i].setSize(len + kStereoSpread);
     }
@@ -121,18 +122,21 @@ void Reverb::reset()
 
 void Reverb::setSize(float size)
 {
+    if (std::isnan(size)) return;
     size_ = std::clamp(size, 0.0f, 1.0f);
     updateParams();
 }
 
 void Reverb::setDamp(float damp)
 {
+    if (std::isnan(damp)) return;
     damp_ = std::clamp(damp, 0.0f, 1.0f);
     updateParams();
 }
 
 void Reverb::setMix(float mix)
 {
+    if (std::isnan(mix)) return;
     mix_ = std::clamp(mix, 0.0f, 1.0f);
 }
 
@@ -166,7 +170,8 @@ std::pair<float, float> Reverb::process(float input)
 {
     // Canonical Freeverb mutes the comb input while frozen: the combs run
     // at fb = 1, so anything added would recirculate forever and grow.
-    float in = freeze_ ? 0.0f : input * kInputGain;
+    // A non-finite sample is silence: it would otherwise stay in the combs.
+    float in = freeze_ ? 0.0f : detail::finiteOrZero(input) * kInputGain;
 
     // Parallel comb filters
     float outL = 0.0f;

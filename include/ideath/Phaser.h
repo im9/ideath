@@ -18,11 +18,14 @@ namespace ideath {
 /// accentuates the peaks between notches (resonant sweep).
 ///
 /// Each first-order allpass has unit gain everywhere; the cascade is
-/// therefore also unit gain, so `mix + dry` sums stay in ±1.0 for ±1.0
-/// input.  Denormal-guarded state.
+/// therefore also unit gain.  The feedback adds `tanh(fb · out)` to the
+/// input, so a tone where the cascade's phase is a whole turn (DC among
+/// them) builds up to the fixed point y = 1 + tanh(0.95 · y) = 1.952 at
+/// full feedback.  Denormal-guarded state.
 ///
-/// Peak output ceiling: ±1.0 (documented in CLAUDE.md).  Feedback within
-/// the clamped ±0.95 range keeps the loop pole inside the unit circle.
+/// Peak output ceiling: ±2.0 in steady state (documented in CLAUDE.md):
+/// |y| ≤ 1 + tanh(·) < 2.  Feedback within the clamped ±0.95 range keeps
+/// the loop pole inside the unit circle.
 class Phaser
 {
 public:
@@ -32,7 +35,9 @@ public:
     static constexpr int kMinStages = 2;
     static constexpr int kMaxStages = 8;
 
-    Phaser() = default;
+    /// Prepared at 44.1 kHz (and the default sizes), so an instance is
+    /// usable before its own prepare().
+    Phaser() { prepare(44100.0f); }
 
     void prepare(float sampleRate);
     void reset();

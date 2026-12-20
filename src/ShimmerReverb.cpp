@@ -1,5 +1,6 @@
 #include <ideath/HallReverb.h>
 #include <ideath/ShimmerReverb.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -79,7 +80,8 @@ ShimmerReverb::ShimmerReverb()
 
 void ShimmerReverb::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    sampleRate = sampleRate_;
 
     int size = 1;
     while (size < static_cast<int>(std::ceil(kMaxPreDelay * sampleRate)) + 1)
@@ -152,6 +154,7 @@ void ShimmerReverb::reset()
 
 void ShimmerReverb::setSize(float size)
 {
+    if (std::isnan(size)) return;
     const float s = std::clamp(size, 0.0f, 1.0f);
     if (s == size_)
         return;
@@ -162,6 +165,7 @@ void ShimmerReverb::setSize(float size)
 
 void ShimmerReverb::setDamp(float damp)
 {
+    if (std::isnan(damp)) return;
     // Hosts call setters every sample; only a real change reaches the
     // tank's coefficient update and the level normalisation.
     const float d = std::clamp(damp, 0.0f, 1.0f);
@@ -174,6 +178,7 @@ void ShimmerReverb::setDamp(float damp)
 
 void ShimmerReverb::setShimmer(float amount)
 {
+    if (std::isnan(amount)) return;
     const float a = std::clamp(amount, 0.0f, 1.0f);
     if (a == shimmer_)
         return;
@@ -183,6 +188,7 @@ void ShimmerReverb::setShimmer(float amount)
 
 void ShimmerReverb::setMix(float mix)
 {
+    if (std::isnan(mix)) return;
     mix_ = std::clamp(mix, 0.0f, 1.0f);
 }
 
@@ -193,6 +199,7 @@ void ShimmerReverb::setFreeze(bool freeze)
 
 void ShimmerReverb::setPreDelay(float seconds)
 {
+    if (std::isnan(seconds)) return;
     const float s = std::clamp(seconds, 0.0f, kMaxPreDelay);
     // Seconds are kept so prepare() at another rate keeps the time.
     preDelaySec_ = s;
@@ -211,7 +218,7 @@ void ShimmerReverb::setModRate(float rateHz)
 
 void ShimmerReverb::setVoicePitch(int voice, float semitones)
 {
-    if (voice < 0 || voice >= kNumVoices)
+    if (voice < 0 || voice >= kNumVoices || std::isnan(semitones))
         return;
     const float s = std::clamp(semitones, -kMaxSemitones, kMaxSemitones);
     Voice& v = voices_[static_cast<size_t>(voice)];
@@ -223,7 +230,7 @@ void ShimmerReverb::setVoicePitch(int voice, float semitones)
 
 void ShimmerReverb::setVoiceLevel(int voice, float level)
 {
-    if (voice < 0 || voice >= kNumVoices)
+    if (voice < 0 || voice >= kNumVoices || std::isnan(level))
         return;
     const float l = std::clamp(level, 0.0f, 1.0f);
     Voice& v = voices_[static_cast<size_t>(voice)];
@@ -481,6 +488,10 @@ float ShimmerReverb::processVoice(Voice& v, float input, float detuneCents)
 
 std::pair<float, float> ShimmerReverb::process(float input)
 {
+    // A non-finite sample is silence: it would otherwise reach the shifter
+    // and the tank.
+    input = detail::finiteOrZero(input);
+
     preDelay_[static_cast<size_t>(preDelayWrite_)] = input;
     const float delayed =
         preDelay_[static_cast<size_t>((preDelayWrite_ - preDelaySamples_) & preDelayMask_)];

@@ -1,4 +1,5 @@
 #include <ideath/HarmonicOscillator.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -16,7 +17,7 @@ HarmonicOscillator::HarmonicOscillator()
 
 void HarmonicOscillator::prepare(float sampleRate)
 {
-    sampleRate_ = (sampleRate > 0.0f) ? sampleRate : 44100.0f;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     reset();
     recomputePartialFreqs();
 }
@@ -39,6 +40,7 @@ void HarmonicOscillator::reset()
 
 void HarmonicOscillator::setFrequency(float hz)
 {
+    if (std::isnan(hz)) return;
     const float clamped = std::clamp(hz, kMinFreq, sampleRate_ * 0.45f);
     if (clamped == frequency_)
         return;
@@ -53,13 +55,14 @@ void HarmonicOscillator::setPartialCount(int n)
 
 void HarmonicOscillator::setPartialAmplitude(int idx, float amp)
 {
-    if (idx < 0 || idx >= kMaxPartials)
+    if (idx < 0 || idx >= kMaxPartials || std::isnan(amp))
         return;
     amplitude_[idx] = std::clamp(amp, 0.0f, 1.0f);
 }
 
 void HarmonicOscillator::setBands(float low, float mid, float high, float shape)
 {
+    if (std::isnan(low) || std::isnan(mid) || std::isnan(high) || std::isnan(shape)) return;
     low   = std::clamp(low,   0.0f, 1.0f);
     mid   = std::clamp(mid,   0.0f, 1.0f);
     high  = std::clamp(high,  0.0f, 1.0f);

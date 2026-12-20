@@ -1,4 +1,5 @@
 #include <ideath/Wavetable.h>
+#include "NonFinite.h"
 #include <cmath>
 #include <algorithm>
 
@@ -10,7 +11,7 @@ namespace ideath {
 
 void Wavetable::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     reset();
 }
 
@@ -21,6 +22,7 @@ void Wavetable::reset()
 
 void Wavetable::setFrequency(float freqHz)
 {
+    if (std::isnan(freqHz)) return;
     freqHz = std::clamp(freqHz, 0.0f, sampleRate_ * 0.5f);
     phaseInc_ = freqHz / sampleRate_;
 }

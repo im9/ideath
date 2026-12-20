@@ -1,4 +1,5 @@
 #include <ideath/LFO.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -81,7 +82,7 @@ inline float pickShapeRatio(float shape)
 
 void LFO::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     reset();
 }
 
@@ -99,7 +100,9 @@ void LFO::reset()
 void LFO::setRate(float rateHz)
 {
     // LFO rates are low but clamp to non-negative for safety.
-    // No Nyquist upper bound — LFO at audio rate is a valid use case.
+    // No Nyquist upper bound — LFO at audio rate is a valid use case — so a
+    // non-finite rate is ignored: an inf increment makes the phase NaN.
+    if (!std::isfinite(rateHz)) return;
     rateHz = std::max(0.0f, rateHz);
     phaseInc_ = rateHz / sampleRate_;
 }
@@ -117,25 +120,31 @@ void LFO::setPolarity(Polarity pol)
 void LFO::setOneShot(bool enabled)
 {
     oneShot_ = enabled;
+    if (!enabled)
+        finished_ = false; // a held one-shot runs on from where it stopped
 }
 
 void LFO::setShape(float shape)
 {
+    if (std::isnan(shape)) return;
     shape_ = std::clamp(shape, 0.0f, 1.0f);
 }
 
 void LFO::setCurve(float curve)
 {
+    if (std::isnan(curve)) return;
     curve_ = std::clamp(curve, 0.0f, 1.0f);
 }
 
 void LFO::setQuantize(float quantize)
 {
+    if (std::isnan(quantize)) return;
     quantize_ = std::clamp(quantize, 0.0f, 1.0f);
 }
 
 void LFO::trigger()
 {
+    finished_ = false;
     phase_ = 0.0f;
     phase2_ = 0.0f;
     prevPhase_ = 0.0f;
@@ -149,14 +158,18 @@ float LFO::process()
     prevPhase_ = phase_;
     phase_ += phaseInc_;
 
-    // Check for one-shot completion
+    // Check for one-shot completion.  The phase stays at 1 rather than
+    // wrapping, so the held value is the end of the cycle (a saw holds +1,
+    // a square −1), not its start.
     if (oneShot_ && phase_ >= 1.0f)
     {
         phase_ = 1.0f;
         finished_ = true;
     }
-
-    phase_ -= std::floor(phase_);
+    else
+    {
+        phase_ -= std::floor(phase_);
+    }
 
     // Advance second oscillator phase (used by Shape > 0).  Doing this
     // unconditionally keeps state coherent if Shape is modulated.

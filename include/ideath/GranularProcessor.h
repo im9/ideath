@@ -214,7 +214,13 @@ private:
     struct Grain
     {
         bool  active   = false;
-        float readPos  = 0.0f;   // float index into ring buffer
+        // Index into the ring buffer, in double: a float index has a
+        // spacing of 2^(e − 23) at 2^e, which rounds every step to it —
+        // +1 semitone played 5 cents sharp from 2^16 samples into the
+        // buffer (1.5 s at 44.1 kHz) and at unity from 2^20 on.  In double
+        // each step rounds by at most 2^−22 samples anywhere in an int-sized
+        // buffer (spacing 2^(31 − 52) below 2^31).
+        double readPos = 0.0;
         float pitch    = 1.0f;   // playback rate (1.0 = unity)
         float step     = 1.0f;   // signed readPos increment, negative = reverse
         float envPhase = 0.0f;   // 0..1 over the grain's lifetime

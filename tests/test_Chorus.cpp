@@ -324,3 +324,25 @@ TEST_CASE("Chorus: reset clears buffer and phase", "[chorus]")
         REQUIRE_THAT(out, WithinAbs(0.0f, 1e-6f));
     }
 }
+
+TEST_CASE("Chorus: a default-constructed instance runs as one prepared at 44.1 kHz", "[chorus]")
+{
+    // The constructor prepares at 44.1 kHz with the default sizes, so an
+    // instance used before its own prepare() is bit-identical to one
+    // prepared there (before, its buffers were empty and the first
+    // process() read out of bounds or stayed silent).
+    ideath::Chorus a;
+    ideath::Chorus b;
+    b.prepare(kSampleRate);
+    for (ideath::Chorus* q : { &a, &b })
+    {
+        auto& p = *q;
+        
+    }
+    for (int i = 0; i < 4096; ++i)
+    {
+        const float x = std::sin(0.05f * static_cast<float>(i));
+        auto run = [x](auto& p) { return p.processMono(x); };
+        REQUIRE(run(a) == run(b));
+    }
+}

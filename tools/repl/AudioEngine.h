@@ -160,6 +160,7 @@ private:
     /// Push the note's KarplusStrong settings, then pluck (pluck() takes the
     /// exciter level and sizes its DC correction to the current line).
     void pluckKarplus(float freq);
+    void releaseVoices();
 };
 
 }} // namespace ideath::repl

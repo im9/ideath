@@ -323,3 +323,25 @@ TEST_CASE("DelayLine: 10-second stability at aggressive feedback", "[delay][stab
         REQUIRE(std::fabs(out) <= 6.0f + 1e-3f);
     }
 }
+
+TEST_CASE("DelayLine: a default-constructed instance runs as one prepared at 44.1 kHz", "[delay]")
+{
+    // The constructor prepares at 44.1 kHz with the default sizes, so an
+    // instance used before its own prepare() is bit-identical to one
+    // prepared there (before, its buffers were empty and the first
+    // process() read out of bounds or stayed silent).
+    ideath::DelayLine a;
+    ideath::DelayLine b;
+    b.prepare(kSampleRate);
+    for (ideath::DelayLine* q : { &a, &b })
+    {
+        auto& p = *q;
+        p.setDelay(0.01f); p.setFeedback(0.5f);
+    }
+    for (int i = 0; i < 4096; ++i)
+    {
+        const float x = std::sin(0.05f * static_cast<float>(i));
+        auto run = [x](auto& p) { return p.process(x); };
+        REQUIRE(run(a) == run(b));
+    }
+}

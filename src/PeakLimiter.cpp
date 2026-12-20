@@ -1,4 +1,5 @@
 #include <ideath/PeakLimiter.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -11,13 +12,11 @@ PeakLimiter::PeakLimiter()
 
 void PeakLimiter::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
-
-    // Defaults
-    setThreshold(0.0f);
-    setRelease(0.1f);
-    setLookahead(0.005f);
-
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    // The settings are kept; the release coefficient and the lookahead
+    // length in samples are recomputed for the new rate.
+    releaseCoeff_ = std::exp(-1.0f / (releaseSec_ * sampleRate_));
+    applyLookahead();
     reset();
 }
 
@@ -46,6 +45,7 @@ void PeakLimiter::clearState()
 
 void PeakLimiter::setThreshold(float dB)
 {
+    if (std::isnan(dB)) return;
     // Clamp to reasonable range
     dB = std::min(dB, 0.0f);
     thresholdLinear_ = std::pow(10.0f, dB / 20.0f);
@@ -53,15 +53,22 @@ void PeakLimiter::setThreshold(float dB)
 
 void PeakLimiter::setRelease(float seconds)
 {
-    seconds = std::max(seconds, 0.001f);
+    if (std::isnan(seconds)) return;
+    releaseSec_ = std::max(seconds, 0.001f);
     // Time constant: gain recovers to within 1/e in 'seconds'
-    releaseCoeff_ = std::exp(-1.0f / (seconds * sampleRate_));
+    releaseCoeff_ = std::exp(-1.0f / (releaseSec_ * sampleRate_));
 }
 
 void PeakLimiter::setLookahead(float seconds)
 {
-    seconds = std::clamp(seconds, 0.0f, 0.01f); // max 10ms
-    int newSize = std::max(1, static_cast<int>(seconds * sampleRate_));
+    if (std::isnan(seconds)) return;
+    lookaheadSec_ = std::clamp(seconds, 0.0f, 0.01f); // max 10ms
+    applyLookahead();
+}
+
+void PeakLimiter::applyLookahead()
+{
+    int newSize = std::max(1, static_cast<int>(lookaheadSec_ * sampleRate_));
 
     if (newSize != lookaheadSamples_)
     {
@@ -152,6 +159,9 @@ float PeakLimiter::computeGain(float peak)
 
 float PeakLimiter::process(float input)
 {
+    // A non-finite sample is silence: an infinite one would drive the gain
+    // to 0 and leave the limiter as inf · 0 = NaN.
+    input = detail::finiteOrZero(input);
     const int w = delayWriteIdx_;
     delayBuf_[static_cast<size_t>(w)] = input;
     const float gain = computeGain(std::fabs(input));
@@ -162,6 +172,8 @@ float PeakLimiter::process(float input)
 
 std::pair<float, float> PeakLimiter::processStereo(float left, float right)
 {
+    left = detail::finiteOrZero(left);
+    right = detail::finiteOrZero(right);
     const int w = delayWriteIdx_;
     delayBuf_[static_cast<size_t>(w)] = left;
     delayBufR_[static_cast<size_t>(w)] = right;

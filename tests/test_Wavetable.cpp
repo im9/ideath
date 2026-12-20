@@ -73,11 +73,13 @@ TEST_CASE("Wavetable: nearest reads exact table values", "[wavetable]")
 
     ideath::Wavetable wt;
     // Set sample rate so that freq produces exactly 4 samples per cycle
-    // phaseInc = 440 / 1760 = 0.25 → phase hits {0.25, 0.5, 0.75, 0.0} exactly
-    float sr = 4.0f * 440.0f; // 1760
+    // phaseInc = 2500 / 10000 = 0.25 → phase hits {0.25, 0.5, 0.75, 0.0}
+    // exactly (prepare() takes rates from 8 kHz up, so the cycle is set by
+    // a high frequency rather than a low rate)
+    float sr = 4.0f * 2500.0f; // 10000
     wt.prepare(sr);
     wt.setTable(data, 4);
-    wt.setFrequency(440.0f);
+    wt.setFrequency(2500.0f);
     wt.setInterpolation(ideath::Wavetable::Interpolation::Nearest);
 
     // Phase advances before read, so first sample reads index 1, etc.
@@ -141,8 +143,8 @@ TEST_CASE("Wavetable: square factory waveform", "[wavetable]")
 TEST_CASE("Wavetable: saw factory ramp", "[wavetable]")
 {
     auto wt = ideath::Wavetable::sawTable(32);
-    wt.prepare(32.0f * 1.0f); // 1 Hz at sr=32 → 1 sample per table entry
-    wt.setFrequency(1.0f);
+    wt.prepare(32.0f * 1000.0f); // 1 kHz at sr=32 kHz → 1 sample per table entry
+    wt.setFrequency(1000.0f);
     wt.setInterpolation(ideath::Wavetable::Interpolation::Nearest);
 
     float prev = -2.0f;
@@ -155,7 +157,7 @@ TEST_CASE("Wavetable: saw factory ramp", "[wavetable]")
     }
 
     // Saw table: values monotonically increase from index 0 to 31, then wrap.
-    // With sr=32, freq=1 Hz, phaseInc=1/32: phase hits each table index exactly.
+    // With sr=32 kHz, freq=1 kHz, phaseInc=1/32: phase hits each table index exactly.
     // Phase advances before read → indices visited: 1,2,...,31,0.
     // 31 transitions are rising (1→2,...,30→31) plus initial (prev=-2 → index 1).
     // Only the final transition (index 31→0) is falling. So 31 of 32 are rising.
@@ -461,10 +463,10 @@ TEST_CASE("Wavetable: 4-bit normalization maps [0,15] to [-1,+1]", "[wavetable]"
     // This maps the Game Boy 4-bit range [0,15] linearly to [-1,+1].
     float data[] = { 0.0f, 7.5f, 15.0f };
     ideath::Wavetable wt;
-    float sr = 3.0f * 100.0f; // phaseInc = 100/300 = 1/3 → hits each index
+    float sr = 3.0f * 10000.0f; // phaseInc = 10000/30000 = 1/3 → hits each index
     wt.prepare(sr);
     wt.setTable(data, 3);
-    wt.setFrequency(100.0f);
+    wt.setFrequency(10000.0f);
     wt.setInterpolation(ideath::Wavetable::Interpolation::Nearest);
 
     // Phase advances before read: phase = {1/3, 2/3, 0} → indices {1, 2, 0}

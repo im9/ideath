@@ -683,3 +683,30 @@ TEST_CASE("TapeDelay: wow/flutter reads add no high-band artefacts", "[tapedelay
             REQUIRE(db <= -80.0);
         }
 }
+
+TEST_CASE("TapeDelay: prepare() at a new rate keeps the settings", "[tapedelay]")
+{
+    // Settings made at 44.1 kHz and then prepare(96 kHz) give the same
+    // instance as prepare(96 kHz) followed by the same settings: times and
+    // frequencies are kept in seconds and Hz and re-derived for the rate,
+    // bit for bit (the same arithmetic on the same values).
+    ideath::TapeDelay a;
+    ideath::TapeDelay b;
+    a.prepare(44100.0f);
+    {
+        auto& p = a;
+        p.setDelay(0.05f); p.setFeedback(0.6f); p.setMix(0.5f); p.setWowDepth(0.002f); p.setWowRate(1.3f); p.setFlutterDepth(0.0005f); p.setFlutterRate(7.0f);
+    }
+    a.prepare(96000.0f);
+    b.prepare(96000.0f);
+    {
+        auto& p = b;
+        p.setDelay(0.05f); p.setFeedback(0.6f); p.setMix(0.5f); p.setWowDepth(0.002f); p.setWowRate(1.3f); p.setFlutterDepth(0.0005f); p.setFlutterRate(7.0f);
+    }
+    for (int i = 0; i < 8192; ++i)
+    {
+        const float x = 0.5f * std::sin(0.03f * static_cast<float>(i));
+        auto run = [x](auto& p) { return p.process(x); };
+        REQUIRE(run(a) == run(b));
+    }
+}

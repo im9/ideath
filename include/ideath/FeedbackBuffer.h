@@ -12,7 +12,9 @@ class FeedbackBuffer
 public:
     enum class Mode { Stopped, Recording, Overdub, Playing };
 
-    FeedbackBuffer() = default;
+    /// Prepared at 44.1 kHz (and the default sizes), so an instance is
+    /// usable before its own prepare().
+    FeedbackBuffer() { prepare(44100.0f); }
 
     /// Allocate buffer for up to maxLengthSec seconds.
     void prepare(float sampleRate, float maxLengthSec = 10.0f);
@@ -47,13 +49,19 @@ public:
     Mode getMode() const { return mode_; }
     int getLoopLength() const { return loopLength_; }
 
-    /// Set crossfade length in seconds (default 0.005 = 5ms).
+    /// Set crossfade length in seconds (default 0.005 = 5ms; kept across
+    /// prepare()).
     void setCrossfade(float seconds);
 
 private:
     float readSample(int pos) const;
     float readInterpolated(double pos) const;
     int effectiveLength() const;
+    // The longest crossfade kept: one past half the buffer.  The crossfade
+    // acts only on loops longer than twice it, and a loop is at most the
+    // buffer long, so anything from here up is off, as any longer request
+    // is; the cap keeps cf · 2 and the seam table bounded.
+    int maxCrossfade() const { return bufferSize_ / 2 + 1; }
 
     void rebuildSeamTable();
 
@@ -70,6 +78,7 @@ private:
     double readPos_ = 0.0;
     int loopLength_ = 0;
     int crossfadeSamples_ = 0;
+    float crossfadeSec_ = 0.005f; // as asked, kept across prepare()
     Mode mode_ = Mode::Stopped;
     float feedback_ = 0.8f;
     float mix_ = 1.0f;

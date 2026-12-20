@@ -6,6 +6,7 @@
 #include <ideath/SVFilter.h>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 using Catch::Matchers::WithinAbs;
@@ -619,4 +620,25 @@ TEST_CASE("Voice: engaging the downsampler mid-note holds the previous sample", 
         INFO("sample " << kEngageAt + i);
         REQUIRE(v.process() == previous);
     }
+}
+
+TEST_CASE("Voice: oscillator waveform is clamped to [0, 1]", "[voice]")
+{
+    // The morph mixes square and saw linearly; outside [0, 1] it would
+    // extrapolate (±inf gives inf − inf).  Clamped, 5 and +inf play the saw
+    // (1) and −2 and −inf the square (0), bit for bit.
+    auto render = [](float wf) {
+        ideath::Voice v;
+        v.prepare(kSampleRate);
+        v.setOscWaveform(wf);
+        v.noteOn(220.0f, 1.0f);
+        std::vector<float> out(2048);
+        for (auto& y : out) y = v.process();
+        return out;
+    };
+    const auto saw = render(1.0f), square = render(0.0f);
+    REQUIRE(render(5.0f) == saw);
+    REQUIRE(render(std::numeric_limits<float>::infinity()) == saw);
+    REQUIRE(render(-2.0f) == square);
+    REQUIRE(render(-std::numeric_limits<float>::infinity()) == square);
 }

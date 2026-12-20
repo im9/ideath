@@ -21,6 +21,13 @@ public:
     /// pitch JND.
     static constexpr int kDriftControlInterval = 32;
 
+    /// Largest drift amount, and largest detune offset of any voice from the
+    /// centre: 127 octaves, so the pitch ratio 2^(cents / 1200) stays a
+    /// finite float (2^128 overflows, and the drift interpolation then
+    /// computes inf − inf).  The voices clamp their frequency to Nyquist
+    /// long before, so the cap is never heard.
+    static constexpr float kMaxCents = 1200.0f * 127.0f;
+
     UnisonOscillator() = default;
 
     void prepare(float sampleRate);
@@ -32,12 +39,13 @@ public:
     /// Set center frequency in Hz.
     void setFrequency(float freqHz);
 
-    /// Set detune spread in cents (total spread, symmetric around center).
-    /// Returns at once when the clamped value equals the current one, so it
-    /// is cheap to call every sample.
+    /// Set detune spread in cents (total spread, symmetric around center;
+    /// clamped to [0, 2 · kMaxCents]).  Returns at once when the clamped
+    /// value equals the current one, so it is cheap to call every sample.
     void setDetune(float cents);
 
-    /// Set analog-style pitch drift amount in cents (peak deviation).
+    /// Set analog-style pitch drift amount in cents (peak deviation,
+    /// clamped to [0, kMaxCents]).
     /// Each voice gets its own slow LFO, evaluated at control rate (see
     /// kDriftControlInterval).  Default 0 = drift disabled (output
     /// bit-identical to non-drift behavior); setting 0 puts every voice
@@ -48,7 +56,8 @@ public:
     /// different rate to keep voices uncorrelated. Default 0.3 Hz.
     void setDriftRate(float hz);
 
-    /// Process one sample. waveform: 0.0 = square, 1.0 = saw.
+    /// Process one sample. waveform: 0.0 = square, 1.0 = saw; passed to each
+    /// voice's Oscillator::process unclamped (see there).
     /// Returns the mixed (gain-compensated) output.
     float process(float waveform = 1.0f);
 

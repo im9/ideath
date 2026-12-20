@@ -26,7 +26,7 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **DelayLine** | Circular buffer delay with linear interpolation, feedback, dry/wet mix |
 | **TapeDelay** | Tape-style delay with wow/flutter, feedback tone shaping, saturation or clean repeats, in-loop diffusion, stereo (offset / ping-pong) |
 | **LFO** | Low-frequency oscillator (sine/tri/square/saw/S&H, uni/bipolar, one-shot, Shape/Curve/Quantize morph) |
-| **Portamento** | Exponential pitch/value glide |
+| **Portamento** | Exponential pitch/value glide that ends exactly on its target |
 | **Voice** | Single synth voice (source + ADSR + filter + LFO + effects chain); BitCrusher bypassed until engaged (bits < 32 or downsampling) |
 | **Polyphony** | Multi-voice manager (pool allocation, voice stealing, mixing) |
 | **FMSynth** | Chiptune 4-operator FM synthesizer (8 algorithms, per-op ADSR/feedback, YM2612 / Sega Mega Drive spec) |
@@ -38,7 +38,7 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **HallReverb** | Hall reverb: pre-delay + ReverbTank (smooth, dense, modulated tail) |
 | **ShimmerReverb** | Shimmer reverb: ReverbTank + two pitch-shift voices (−24…+24 st), feedback or input mode |
 | **PeakLimiter** | Lookahead brickwall peak limiter (threshold/release/lookahead), attack ramped across the lookahead, linked stereo mode |
-| **Compressor** | Peak envelope compressor (threshold/ratio/attack/release/makeup/knee) |
+| **Compressor** | Peak envelope compressor (threshold/ratio/attack/release/makeup/knee); two-stage level detector; a step in level reaches 63 % in the set attack / release time |
 | **MultibandDynamics** | Upward + downward compression per band of a 3-band Crossover: RMS detector, attack/release on the gain (onsets after silence are not boosted), ratio above an upper threshold, boost toward a lower threshold with a cap and a floor (silence stays silent); depth (dry = the crossover sum, phase-aligned), time scale, per-band output gain; mono and stereo-linked |
 | **Wavefolder** | sin(input * drive) wavefolder for West Coast timbre shaping; optional ADAA / ADAA at 2× anti-aliasing |
 | **Waveshaper** | Memoryless shaper family with antiderivative anti-aliasing (Off / ADAA / ADAA at 2×): HardClip (clamp) and Asymmetric (a·tanh(u/a)), both with per-side ceilings (bias −1..1 → even harmonics, 5 Hz DC blocker) and an optional dead zone. Drive 1–64; Off is bit-exact with the naive curve |
@@ -54,13 +54,13 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **FunctionGenerator** | West Coast rise/fall envelope (0-Coast Contour, MATHS), shared curve, cycle mode, end-of-cycle pulse |
 | **KarplusStrong** | Plucked-string synthesis: noise burst into LP-filtered delay-line feedback; freq/decay/damping/exciter with filter-loss-compensated loop gain and LP-phase-compensated loop length (in tune at any damping); DC-free exciter (burst sum cancelled over one loop length, harmonics untouched); per-pluck exciter tone (soft finger LP ↔ raw burst ↔ hard pick shelf, decay untouched) |
 | **ModalResonator** | Bell / chime engine: N parallel BP modes with per-partial Q derived from decay, struck by a short noise burst, piano-string inharmonicity stretch, per-partial output gain for Rings-style Position-knob amplitude shaping |
-| **GranularProcessor** | Ring-buffer grain cloud — Hann window, fixed 16-grain pool, per-grain pitch spread / position scatter / freeze, sound-on-sound, reverse grains, settable RNG seed, opt-in rate changes that keep the spawn phase (`setGrainRateKeepingPhase`) |
+| **GranularProcessor** | Ring-buffer grain cloud — Hann window, fixed 16-grain pool, per-grain pitch spread / position scatter / freeze, sound-on-sound, reverse grains, settable RNG seed, opt-in rate changes that keep the spawn phase (`setGrainRateKeepingPhase`), double-precision read position (pitch holds anywhere in long buffers) |
 | **HarmonicOscillator** | Plaits-style additive engine — up to 32 harmonically-related sines with LOW/MID/HIGH band controls and within-band taper |
 | **BowedString** | Bowed-string physical model — two-segment waveguide split at the bow + bow-table friction (Helmholtz motion, in tune), Schelleng `minimumPressure()` (Pressure / Position / Damping) |
 | **LowPassGate** | Buchla 292-style vactrol Low-Pass Gate — single envelope drives both VCA and VCF cutoff (Damping / Brightness); takes an external carrier |
 | **LowPassGateVoice** | LowPassGate + morphing saw↔square carrier oscillator bundled behind a 3-knob Tone / Damping / Brightness interface |
 | **Chorus** | Multi-voice bucket-brigade chorus — 1–8 voices at LFO-modulated fractional delays around a fixed ~12 ms base, `spread` staggers voice-to-voice LFO phase, `processStereo` pans voices across L/R for decorrelation; negative feedback + short depth yields flanger tone from the same primitive |
-| **Phaser** | Serial first-order allpass phaser (2–8 stages, LFO-swept break frequency in log-Hz around a fixed centre). Feedback path is `tanh`-limited (analog-op-amp behaviour) so peaks stay ≤ ±1.0 even at max resonance |
+| **Phaser** | Serial first-order allpass phaser (2–8 stages, LFO-swept break frequency in log-Hz around a fixed centre). Feedback path is `tanh`-limited (analog-op-amp behaviour) so peaks stay ≤ ±2.0 even at max resonance |
 
 ## Design Principles
 
@@ -69,6 +69,7 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 - **Mono-first** — primitives process mono (`float` in/out); stereo routing and panning are the plugin layer's responsibility. Inherently stereo algorithms (Reverb, PingPongDelay) may output L/R
 - **No mod matrix** — modulation routing lives in the plugin layer; primitives expose per-sample-safe setters
 - **Testable** — every primitive has Catch2 tests with absolute-level assertions
+- **Non-finite safe** — NaN or ±inf arguments and samples are caller error with unspecified output, but never undefined behaviour, a crash or a hang, and the primitive is back to normal once valid values return (setters keep their value on NaN; non-finite samples entering feedback state count as 0)
 - **Raw units** — parameters are Hz, seconds, dB; normalization happens in the plugin layer
 
 ## Build

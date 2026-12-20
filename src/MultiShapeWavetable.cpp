@@ -1,4 +1,5 @@
 #include <ideath/MultiShapeWavetable.h>
+#include "NonFinite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -326,8 +327,10 @@ int MultiShapeWavetable::mipmapLevelFor(float freqHz)
 
 void MultiShapeWavetable::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
-    tables_ = &getOrBuildTables(sampleRate);
+    // The sanitised rate also keys the shared table cache: a NaN key would
+    // never match and add a new table set on every call.
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    tables_ = &getOrBuildTables(sampleRate_);
     reset();
 }
 
@@ -338,6 +341,7 @@ void MultiShapeWavetable::reset()
 
 void MultiShapeWavetable::setFrequency(float freqHz)
 {
+    if (std::isnan(freqHz)) return;
     freqHz = std::clamp(freqHz, 0.0f, sampleRate_ * 0.5f);
     freqHz_ = freqHz;
     phaseInc_ = freqHz / sampleRate_;
@@ -350,6 +354,7 @@ void MultiShapeWavetable::setShape(Shape s)
 
 void MultiShapeWavetable::setShapePosition(float pos)
 {
+    if (std::isnan(pos)) return;
     const float maxPos = static_cast<float>(kShapeCount - 1);
     shapePos_ = std::clamp(pos, 0.0f, maxPos);
 }

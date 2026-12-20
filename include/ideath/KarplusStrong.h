@@ -49,7 +49,9 @@ namespace ideath {
 class KarplusStrong
 {
 public:
-    KarplusStrong() = default;
+    /// Prepared at 44.1 kHz (and the default sizes), so an instance is
+    /// usable before its own prepare().
+    KarplusStrong() { prepare(44100.0f); }
 
     /// Allocate the delay line. Max delay sized for the lowest supported pitch
     /// (kMinFreq).
@@ -95,8 +97,8 @@ public:
     ///             at Nyquist (44.1 kHz; +6 dB is its analog asymptote).
     /// The ±1 scaling of the exciter is computed on the filtered burst, so a
     /// bright pluck at full level comes out with its low partials lower
-    /// (the boosted burst has a higher peak). A NaN tone plucks the raw
-    /// burst (it compares neither below nor above 0.5).
+    /// (the boosted burst has a higher peak). A NaN tone keeps the
+    /// previous tone.
     void setExciterTone(float tone);
 
     /// Fire the exciter: schedule writing the next ~1 ms of process() calls

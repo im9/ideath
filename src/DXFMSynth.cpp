@@ -1,4 +1,5 @@
 #include <ideath/DXFMSynth.h>
+#include "NonFinite.h"
 
 #include <algorithm>
 #include <cmath>
@@ -88,9 +89,9 @@ bool DXFMSynth::isCarrier(int algorithm, int op)
 
 void DXFMSynth::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
-    for (auto& op : ops_) op.prepareAndReset(sampleRate);
-    lfo_.prepare(sampleRate);
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    for (auto& op : ops_) op.prepareAndReset(sampleRate_);
+    lfo_.prepare(sampleRate_);
     lfo_.setWaveform(LFO::Waveform::Sine);
     lfo_.setPolarity(LFO::Polarity::Bipolar);
     lfo_.setRate(5.0f);
@@ -113,7 +114,12 @@ void DXFMSynth::reset()
 
 void DXFMSynth::noteOn(float freqHz, float velocity)
 {
-    baseFreq_ = std::max(0.0f, freqHz);
+    // A note with a non-finite pitch or velocity is dropped: the phases are
+    // not reset per note, so a NaN would stay in them.
+    if (!std::isfinite(freqHz) || !std::isfinite(velocity)) return;
+    // Above the sample rate a pitch only aliases; the cap also keeps
+    // ratio × detune × pitch from overflowing to an infinite increment.
+    baseFreq_ = std::clamp(freqHz, 0.0f, sampleRate_);
     velocity_ = std::clamp(velocity, 0.0f, 1.0f);
     updatePhaseIncrements();
     for (auto& op : ops_) op.env.noteOn();
@@ -143,69 +149,69 @@ void DXFMSynth::setAlgorithm(int algo)
 
 void DXFMSynth::setRatio(int op, float ratio)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(ratio)) return;
     ops_[op].ratio = std::clamp(ratio, 0.0f, 32.0f);
     updatePhaseIncrements();
 }
 
 void DXFMSynth::setDetune(int op, float cents)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(cents)) return;
     ops_[op].detuneCents = std::clamp(cents, -100.0f, 100.0f);
     updatePhaseIncrements();
 }
 
 void DXFMSynth::setLevel(int op, float level)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(level)) return;
     ops_[op].level = std::clamp(level, 0.0f, 1.0f);
 }
 
 void DXFMSynth::setFeedback(int op, float amount)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(amount)) return;
     ops_[op].feedback = std::clamp(amount, 0.0f, 1.0f);
 }
 
 void DXFMSynth::setAttack(int op, float seconds)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(seconds)) return;
     ops_[op].env.setAttack(seconds);
 }
 
 void DXFMSynth::setDecay(int op, float seconds)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(seconds)) return;
     ops_[op].env.setDecay(seconds);
 }
 
 void DXFMSynth::setSustain(int op, float level)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(level)) return;
     ops_[op].env.setSustain(level);
 }
 
 void DXFMSynth::setRelease(int op, float seconds)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(seconds)) return;
     ops_[op].env.setRelease(seconds);
 }
 
 void DXFMSynth::setVelocitySensitivity(int op, float sens)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(sens)) return;
     ops_[op].velSens = std::clamp(sens, 0.0f, 1.0f);
 }
 
 void DXFMSynth::setPMSensitivity(int op, float sens)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(sens)) return;
     ops_[op].pmSens = std::clamp(sens, 0.0f, 1.0f);
 }
 
 void DXFMSynth::setAMSensitivity(int op, float sens)
 {
-    if (op < 0 || op >= kNumOperators) return;
+    if (op < 0 || op >= kNumOperators || std::isnan(sens)) return;
     ops_[op].amSens = std::clamp(sens, 0.0f, 1.0f);
 }
 
@@ -230,6 +236,7 @@ void DXFMSynth::setLFORate(float hz)
 
 void DXFMSynth::setLFODepth(float depth)
 {
+    if (std::isnan(depth)) return;
     lfoDepth_ = std::clamp(depth, 0.0f, 1.0f);
 }
 

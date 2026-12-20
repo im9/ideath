@@ -1,4 +1,5 @@
 #include <ideath/SVFilter.h>
+#include "NonFinite.h"
 #include <cmath>
 #include <algorithm>
 
@@ -18,7 +19,10 @@ SVFilter::SVFilter()
 
 void SVFilter::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    // A cutoff set at a higher rate can sit above this rate's 0.45·sr, where
+    // tan() turns negative and the filter is unstable.
+    cutoffHz_ = std::clamp(cutoffHz_, 5.0f, sampleRate_ * 0.45f);
     updateCoefficients();
     reset();
 }
@@ -31,12 +35,14 @@ void SVFilter::reset()
 
 void SVFilter::setCutoff(float freqHz)
 {
+    if (std::isnan(freqHz)) return;
     cutoffHz_ = std::clamp(freqHz, 5.0f, sampleRate_ * 0.45f);
     updateCoefficients();
 }
 
 void SVFilter::setResonance(float r)
 {
+    if (std::isnan(r)) return;
     resonance_ = std::clamp(r, 0.0f, 0.99f);
     updateCoefficients();
 }
@@ -48,6 +54,7 @@ void SVFilter::setMode(Mode mode)
 
 SVFilter::Output SVFilter::processMulti(float x)
 {
+    x = detail::finiteOrZero(x);
     const float v3 = x - ic2eq_;
     const float v1 = a1_ * ic1eq_ + a2_ * v3;
     const float v2 = ic2eq_ + a2_ * ic1eq_ + a3_ * v3;

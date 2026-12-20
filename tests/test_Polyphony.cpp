@@ -408,3 +408,24 @@ TEST_CASE("Polyphony: 10-second stability under sustained chord", "[poly]")
     REQUIRE(allFinite);
     REQUIRE(allBounded);
 }
+
+TEST_CASE("Polyphony: a default-constructed instance runs as one prepared at 44.1 kHz", "[poly]")
+{
+    // The constructor prepares at 44.1 kHz with the default sizes, so an
+    // instance used before its own prepare() is bit-identical to one
+    // prepared there (before, its buffers were empty and the first
+    // process() read out of bounds or stayed silent).
+    ideath::Polyphony a;
+    ideath::Polyphony b;
+    b.prepare(kSampleRate);
+    for (ideath::Polyphony* q : { &a, &b })
+    {
+        auto& p = *q;
+        p.noteOn(440.0f, 1.0f);
+    }
+    for (int i = 0; i < 4096; ++i)
+    {
+        auto run = [](auto& p) { return p.process(); };
+        REQUIRE(run(a) == run(b));
+    }
+}

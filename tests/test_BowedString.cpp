@@ -513,3 +513,24 @@ TEST_CASE("BowedString: extreme combos stay finite and bounded", "[bowed][extrem
         }
     }
 }
+
+TEST_CASE("BowedString: a default-constructed instance runs as one prepared at 44.1 kHz", "[bowed]")
+{
+    // The constructor prepares at 44.1 kHz with the default sizes, so an
+    // instance used before its own prepare() is bit-identical to one
+    // prepared there (before, its buffers were empty and the first
+    // process() read out of bounds or stayed silent).
+    BowedString a;
+    BowedString b;
+    b.prepare(kSR);
+    for (BowedString* q : { &a, &b })
+    {
+        auto& p = *q;
+        p.setBowVelocity(0.5f);
+    }
+    for (int i = 0; i < 4096; ++i)
+    {
+        auto run = [](auto& p) { return p.process(); };
+        REQUIRE(run(a) == run(b));
+    }
+}

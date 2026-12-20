@@ -1,6 +1,8 @@
 #include <ideath/MultibandDynamics.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace ideath {
 
@@ -12,9 +14,11 @@ constexpr float kMinMeanSquare = 1e-15f;               // −150 dB
 // whose square (≈ 6e−44) is itself denormal and would be formed every sample.
 constexpr float kFlushBand = 1e-15f;
 
+// Squares are capped at FLT_MAX: a finite band above 1.8e19 would square to
+// inf, and inf in the mean square turns the gain into inf − inf = NaN.
 float squareFlushed(float x)
 {
-    return std::fabs(x) < kFlushBand ? 0.0f : x * x;
+    return std::fabs(x) < kFlushBand ? 0.0f : std::min(x * x, std::numeric_limits<float>::max());
 }
 
 // Mean squares below this are flushed to 0 (exponential decay toward the
@@ -47,9 +51,9 @@ MultibandDynamics::MultibandDynamics()
 
 void MultibandDynamics::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
-    xoverL_.prepare(sampleRate);
-    xoverR_.prepare(sampleRate);
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    xoverL_.prepare(sampleRate_);
+    xoverR_.prepare(sampleRate_);
     xoverL_.setBandCount(3);
     xoverR_.setBandCount(3);
     for (auto& p : params_)
@@ -98,6 +102,7 @@ void MultibandDynamics::setCrossoverFrequencies(float lowHz, float highHz)
 
 void MultibandDynamics::setUpperThreshold(int band, float dB)
 {
+    if (std::isnan(dB)) return;
     auto& p = params_[clampBand(band)];
     p.upperDb = std::clamp(dB, -120.0f, 0.0f);
     updateDerived(p);
@@ -105,6 +110,7 @@ void MultibandDynamics::setUpperThreshold(int band, float dB)
 
 void MultibandDynamics::setDownwardRatio(int band, float ratio)
 {
+    if (std::isnan(ratio)) return;
     auto& p = params_[clampBand(band)];
     p.downRatio = std::max(ratio, 1.0f);
     updateDerived(p);
@@ -112,6 +118,7 @@ void MultibandDynamics::setDownwardRatio(int band, float ratio)
 
 void MultibandDynamics::setLowerThreshold(int band, float dB)
 {
+    if (std::isnan(dB)) return;
     auto& p = params_[clampBand(band)];
     p.lowerDb = std::clamp(dB, -120.0f, 0.0f);
     updateDerived(p);
@@ -119,6 +126,7 @@ void MultibandDynamics::setLowerThreshold(int band, float dB)
 
 void MultibandDynamics::setUpwardRatio(int band, float ratio)
 {
+    if (std::isnan(ratio)) return;
     auto& p = params_[clampBand(band)];
     p.upRatio = std::max(ratio, 1.0f);
     updateDerived(p);
@@ -126,12 +134,14 @@ void MultibandDynamics::setUpwardRatio(int band, float ratio)
 
 void MultibandDynamics::setBoostCap(int band, float dB)
 {
+    if (std::isnan(dB)) return;
     auto& p = params_[clampBand(band)];
     p.capDb = std::clamp(dB, 0.0f, kMaxCapDb);
 }
 
 void MultibandDynamics::setFloor(int band, float dB)
 {
+    if (std::isnan(dB)) return;
     auto& p = params_[clampBand(band)];
     p.floorDb = std::clamp(dB, kLevelFloorDb, 0.0f);
     updateDerived(p);
@@ -139,6 +149,7 @@ void MultibandDynamics::setFloor(int band, float dB)
 
 void MultibandDynamics::setAttack(int band, float seconds)
 {
+    if (std::isnan(seconds)) return;
     auto& p = params_[clampBand(band)];
     const float t = std::clamp(seconds, 1e-4f, 10.0f);
     if (t == p.attack)
@@ -149,6 +160,7 @@ void MultibandDynamics::setAttack(int band, float seconds)
 
 void MultibandDynamics::setRelease(int band, float seconds)
 {
+    if (std::isnan(seconds)) return;
     auto& p = params_[clampBand(band)];
     const float t = std::clamp(seconds, 1e-3f, 10.0f);
     if (t == p.release)
@@ -159,6 +171,7 @@ void MultibandDynamics::setRelease(int band, float seconds)
 
 void MultibandDynamics::setOutputGain(int band, float dB)
 {
+    if (std::isnan(dB)) return;
     auto& p = params_[clampBand(band)];
     const float g = std::clamp(dB, -40.0f, 40.0f);
     if (g == p.outputGainDb)
@@ -169,11 +182,13 @@ void MultibandDynamics::setOutputGain(int band, float dB)
 
 void MultibandDynamics::setDepth(float depth)
 {
+    if (std::isnan(depth)) return;
     depth_ = std::clamp(depth, 0.0f, 1.0f);
 }
 
 void MultibandDynamics::setTimeScale(float scale)
 {
+    if (std::isnan(scale)) return;
     const float s = std::clamp(scale, kMinTimeScale, kMaxTimeScale);
     if (s == timeScale_)
         return;
@@ -196,9 +211,9 @@ float MultibandDynamics::bandFactor(int band, float meanSquare)
 {
     const auto& p = params_[band];
     auto& s = state_[band];
-    if (s.msL < kFlushMeanSquare)
+    if (!(s.msL >= kFlushMeanSquare)) // a NaN mean square flushes too
         s.msL = 0.0f;
-    if (s.msR < kFlushMeanSquare)
+    if (!(s.msR >= kFlushMeanSquare))
         s.msR = 0.0f;
     s.levelDb = kDbPerLog2Power * std::log2(std::max(meanSquare, kMinMeanSquare));
     const float target = staticGainDb(p, s.levelDb);

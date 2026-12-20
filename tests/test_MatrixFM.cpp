@@ -1742,6 +1742,33 @@ TEST_CASE("MatrixFM: 2× keeps times in seconds and the 2× bound", "[matrixfm][
     }
 }
 
+TEST_CASE("MatrixFM: 2× keeps times in seconds at the highest rate", "[matrixfm][oversampling]")
+{
+    // At 768 kHz the envelopes run at 2 × 768 kHz, the top of the span
+    // prepare() accepts; clamped to 768 kHz they would run twice as fast.
+    // As at 48 kHz above: the linear 10 ms attack is (k + 1)/15360 at 2×
+    // sample k, output n reads k ≤ 2n + 1, so |y[n]| ≤ l1·(n + 1)/7680
+    // (+ 1e-5 rounding).  Up to n = 3000 a doubled attack would put a
+    // full-scale 1 kHz sine above 0.78, the bound there is ≤ 0.62.  After
+    // the attack one 1 kHz period (768 samples) peaks at |H(1 kHz)| ×
+    // cos(π·1000/768000) − 1e-5.
+    constexpr float sr = 768000.0f;
+    MatrixFM fm;
+    fm.prepare(sr);
+    neutral(fm, 1000.0f);
+    fm.setOversampling(true);
+    fm.setAttack(0, 0.010f);
+    fm.noteOn(1.0f);
+    const auto y = render(fm, 11 + 7680 + 768);
+    float l1 = 0.0f;
+    for (float h : ideath::detail::Halfband2x::taps()) l1 += std::fabs(h);
+    for (int n = 0; n < 3000; ++n)
+        REQUIRE(std::fabs(y[static_cast<size_t>(n)]) <= l1 * static_cast<float>(n + 1) / 7680.0f + 1e-5f);
+    float peak = 0.0f;
+    for (int n = 11 + 7680; n < 11 + 7680 + 768; ++n) peak = std::max(peak, std::fabs(y[static_cast<size_t>(n)]));
+    REQUIRE(peak >= std::sqrt(halfbandPower(1000.0, 2.0 * sr)) * std::cos(kPi * 1000.0 / sr) - 1e-5);
+}
+
 TEST_CASE("MatrixFM: switching oversampling waits for silence", "[matrixfm][oversampling]")
 {
     // Changing the rate mid-note would cut the filter and every phase step;

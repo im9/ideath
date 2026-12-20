@@ -274,7 +274,8 @@ void BasicMatrixSynth<N>::updatePitchCoef(int op)
 template <int N>
 void BasicMatrixSynth<N>::NextNote::set(Field f, int op, float v)
 {
-    if (op < 0 || op >= N) return;
+    // NaN keeps what was staged, as the live setters keep their value.
+    if (op < 0 || op >= N || std::isnan(v)) return;
     value_[f][op] = v;
     dirty_[f] |= 1u << op;
 }
@@ -282,6 +283,7 @@ void BasicMatrixSynth<N>::NextNote::set(Field f, int op, float v)
 template <int N>
 void BasicMatrixSynth<N>::NextNote::setFrequency(float hz)
 {
+    if (std::isnan(hz)) return;
     freq_ = hz;
     freqDirty_ = true;
 }
@@ -289,7 +291,7 @@ void BasicMatrixSynth<N>::NextNote::setFrequency(float hz)
 template <int N>
 void BasicMatrixSynth<N>::NextNote::setModulation(int src, int dst, float amount)
 {
-    if (src < 0 || src >= N || dst < 0 || dst >= N) return;
+    if (src < 0 || src >= N || dst < 0 || dst >= N || std::isnan(amount)) return;
     mod_[src][dst] = amount;
     modDirty_ |= uint64_t{1} << (src * N + dst);
 }
@@ -386,7 +388,7 @@ void BasicMatrixSynth<N>::applyStaged()
 template <int N>
 void BasicMatrixSynth<N>::setModulation(int src, int dst, float amount)
 {
-    if (!this->valid(src) || !this->valid(dst)) return;
+    if (!this->valid(src) || !this->valid(dst) || std::isnan(amount)) return;
     const float a = std::clamp(amount, 0.0f, 1.0f);
     amount_[src][dst] = a;
     // Stored as radians so a Tone patch computes exactly what MatrixFM
@@ -436,35 +438,35 @@ typename BasicMatrixSynth<N>::Kind BasicMatrixSynth<N>::getKind(int op) const
 template <int N>
 void BasicMatrixSynth<N>::setShape(int op, float shape)
 {
-    if (!this->valid(op)) return;
+    if (!this->valid(op) || std::isnan(shape)) return;
     this->setGlide(ext_[op].shape, std::clamp(shape, 0.0f, 1.0f));
 }
 
 template <int N>
 void BasicMatrixSynth<N>::setNoiseWidth(int op, float width)
 {
-    if (!this->valid(op)) return;
+    if (!this->valid(op) || std::isnan(width)) return;
     ext_[op].noiseWidth = std::clamp(width, kMinNoiseWidth, kMaxNoiseWidth);
 }
 
 template <int N>
 void BasicMatrixSynth<N>::setFoldGain(int op, float gain)
 {
-    if (!this->valid(op)) return;
+    if (!this->valid(op) || std::isnan(gain)) return;
     this->setGlide(ext_[op].foldGain, std::clamp(gain, kMinFoldGain, kMaxFoldGain));
 }
 
 template <int N>
 void BasicMatrixSynth<N>::setFoldBias(int op, float bias)
 {
-    if (!this->valid(op)) return;
+    if (!this->valid(op) || std::isnan(bias)) return;
     this->setGlide(ext_[op].foldBias, std::clamp(bias, -1.0f, 1.0f));
 }
 
 template <int N>
 void BasicMatrixSynth<N>::setFilterResonance(int op, float resonance)
 {
-    if (!this->valid(op)) return;
+    if (!this->valid(op) || std::isnan(resonance)) return;
     this->setGlide(ext_[op].resonance, std::clamp(resonance, 0.0f, 1.0f));
 }
 
@@ -489,14 +491,14 @@ void BasicMatrixSynth<N>::setLoop(int op, bool on)
 template <int N>
 void BasicMatrixSynth<N>::setPitchStart(int op, float ratio)
 {
-    if (!this->valid(op)) return;
+    if (!this->valid(op) || std::isnan(ratio)) return;
     ext_[op].pitchStart = std::clamp(ratio, kMinPitchStart, kMaxPitchStart);
 }
 
 template <int N>
 void BasicMatrixSynth<N>::setPitchFall(int op, float seconds)
 {
-    if (!this->valid(op)) return;
+    if (!this->valid(op) || std::isnan(seconds)) return;
     ext_[op].pitchFall = std::clamp(seconds, 0.0f, kMaxPitchFall);
     updatePitchCoef(op);
 }
@@ -538,7 +540,7 @@ float BasicMatrixSynth<N>::wave(Ext& x, double phase, float pm, float inc) const
     };
 
     const float pos = shape * 3.0f;
-    const int seg = std::min(static_cast<int>(pos), 2);
+    const int seg = std::clamp(static_cast<int>(pos), 0, 2);
     const float f = pos - static_cast<float>(seg);
     const float a = seg == 0 ? std::sin(kTwoPi * static_cast<float>(phase) + pm) : table(seg - 1);
     if (f == 0.0f) return a;

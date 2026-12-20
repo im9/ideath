@@ -39,7 +39,9 @@ namespace ideath {
 class LowPassGate
 {
 public:
-    LowPassGate() = default;
+    /// Prepared at 44.1 kHz (and the default sizes), so an instance is
+    /// usable before its own prepare().
+    LowPassGate() { prepare(44100.0f); }
 
     /// Allocate filter state and recompute envelope coefficients.
     void prepare(float sampleRate);
@@ -64,8 +66,10 @@ public:
 
     /// Fire the vactrol envelope.  `velocity` is clamped to `[0, 1]` and
     /// becomes the envelope's target peak (linear scaling).
-    /// Calling `trigger()` while the envelope is still ringing simply
-    /// restarts attack from the current level (no click).
+    /// Calling `trigger()` while the envelope is still ringing restarts
+    /// attack from the current level (no click); a velocity below the
+    /// current level lets it keep falling from there.  Velocity 0 (or
+    /// NaN) is ignored.
     void trigger(float velocity = 1.0f);
 
     /// Process one sample.  `carrier` is the external tonal source

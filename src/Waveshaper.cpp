@@ -1,4 +1,5 @@
 #include <ideath/Waveshaper.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -73,8 +74,8 @@ float Waveshaper::curve(Mode mode, float x, float drive, float bias, float deadZ
 
 void Waveshaper::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
-    dc_.prepare(sampleRate, kDcCornerHz);
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    dc_.prepare(sampleRate_, kDcCornerHz);
     reset();
 }
 
@@ -100,6 +101,7 @@ void Waveshaper::setMode(Mode mode)
 
 void Waveshaper::setDeadZone(float width)
 {
+    if (std::isnan(width)) return;
     const float w = std::clamp(width, 0.0f, 1.0f);
     if (w == deadZone_)
         return;
@@ -117,6 +119,7 @@ void Waveshaper::setDcBlocking(bool enabled)
 
 void Waveshaper::setDrive(float drive)
 {
+    if (std::isnan(drive)) return;
     const float d = std::clamp(drive, kMinDrive, kMaxDrive);
     if (d == drive_)
         return;
@@ -126,6 +129,7 @@ void Waveshaper::setDrive(float drive)
 
 void Waveshaper::setBias(float bias)
 {
+    if (std::isnan(bias)) return;
     const float b = std::clamp(bias, -1.0f, 1.0f);
     if (b == bias_)
         return;
@@ -192,6 +196,10 @@ float Waveshaper::adaa(float x)
 
 float Waveshaper::process(float input)
 {
+    // A non-finite sample is silence: through the DC blocker (or an infinite
+    // antiderivative difference) it would otherwise leave NaN in the state.
+    input = detail::finiteOrZero(input);
+
     float y;
     switch (aaMode_)
     {

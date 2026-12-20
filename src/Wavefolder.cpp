@@ -1,4 +1,5 @@
 #include <ideath/Wavefolder.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -6,7 +7,7 @@ namespace ideath {
 
 void Wavefolder::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     reset();
 }
 
@@ -20,6 +21,7 @@ void Wavefolder::reset()
 
 void Wavefolder::setDrive(float drive)
 {
+    if (std::isnan(drive)) return;
     // No upper bound — sin() output is inherently bounded to [-1,1]
     // regardless of drive. Higher drive = more folds.
     drive_ = std::max(1.0f, drive);
@@ -27,6 +29,7 @@ void Wavefolder::setDrive(float drive)
 
 void Wavefolder::setMix(float mix)
 {
+    if (std::isnan(mix)) return;
     mix_ = std::clamp(mix, 0.0f, 1.0f);
 }
 

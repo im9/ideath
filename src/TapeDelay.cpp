@@ -1,4 +1,5 @@
 #include <ideath/TapeDelay.h>
+#include "NonFinite.h"
 #include <ideath/Saturation.h>
 #include <algorithm>
 #include <cmath>
@@ -52,8 +53,11 @@ static float cleanClip(float x)
 
 void TapeDelay::prepare(float sampleRate, float maxDelaySec)
 {
-    sampleRate_ = sampleRate;
-    maxDelaySamples_ = std::max(kMinDelaySamples + 1.0f, maxDelaySec * sampleRate_);
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    // At most 2^29 samples: rounded up to a power of two below, + 4 makes
+    // that 2^30, and the next doubling would overflow int.
+    maxDelaySamples_ = std::clamp(detail::bufferSamples(maxDelaySec, sampleRate_),
+                                  kMinDelaySamples + 1.0f, 0.5f * detail::kMaxBufferSamples);
     // + 4: Hermite reads two samples past the integer delay; the extra
     // keeps the oldest read clear of the write head.  Power of two, so the
     // four taps wrap with a mask instead of a branch each.
@@ -69,7 +73,7 @@ void TapeDelay::prepare(float sampleRate, float maxDelaySec)
         for (int k = 0; k < 4; ++k)
         {
             AllpassFilter& ap = loop->diffuser[static_cast<size_t>(k)];
-            ap.prepare(sampleRate, 0.01f);
+            ap.prepare(sampleRate_, 0.01f);
             ap.setDelay(static_cast<float>(kDiffuserLengths48k[k]) / 48000.0f);
         }
     }
@@ -80,8 +84,9 @@ void TapeDelay::prepare(float sampleRate, float maxDelaySec)
     diffuseGlide_ = std::exp(-1.0f / (kDiffuseGlideSec * sampleRate_));
     setDiffusion(diffusion_);
     setStereoOffset(offsetSec_);
-    setWowRate(0.3f);
-    setFlutterRate(4.0f);
+    // Times and rates are kept in seconds and Hz; their sample counts and
+    // steps are derived again for this rate (and this maximum delay).
+    applyTimes();
     reset();
 }
 
@@ -108,45 +113,67 @@ void TapeDelay::reset()
 
 void TapeDelay::setDelay(float delaySec)
 {
+    if (std::isnan(delaySec)) return;
+    delaySec_ = delaySec;
     delaySamples_ = std::clamp(delaySec * sampleRate_, kMinDelaySamples, maxDelaySamples_);
+}
+
+void TapeDelay::applyTimes()
+{
+    setDelay(delaySec_);
+    setWowDepth(wowDepthSec_);
+    setWowRate(wowRateHz_);
+    setFlutterDepth(flutterDepthSec_);
+    setFlutterRate(flutterRateHz_);
 }
 
 void TapeDelay::setFeedback(float feedback)
 {
+    if (std::isnan(feedback)) return;
     feedback_ = std::clamp(feedback, -0.999f, 0.999f);
 }
 
 void TapeDelay::setMix(float mix)
 {
+    if (std::isnan(mix)) return;
     mix_ = std::clamp(mix, 0.0f, 1.0f);
 }
 
 void TapeDelay::setWowDepth(float seconds)
 {
+    if (std::isnan(seconds)) return;
+    wowDepthSec_ = seconds;
     const float maxDepth = std::min(0.05f * sampleRate_, maxDelaySamples_ * 0.25f);
     wowDepthSamples_ = std::clamp(seconds * sampleRate_, 0.0f, maxDepth);
 }
 
 void TapeDelay::setWowRate(float rateHz)
 {
+    if (std::isnan(rateHz)) return;
     rateHz = std::clamp(rateHz, 0.01f, 10.0f);
+    wowRateHz_ = rateHz;
     wowStep_ = { std::cos(kTwoPi * rateHz / sampleRate_), std::sin(kTwoPi * rateHz / sampleRate_) };
 }
 
 void TapeDelay::setFlutterDepth(float seconds)
 {
+    if (std::isnan(seconds)) return;
+    flutterDepthSec_ = seconds;
     const float maxDepth = std::min(0.01f * sampleRate_, maxDelaySamples_ * 0.1f);
     flutterDepthSamples_ = std::clamp(seconds * sampleRate_, 0.0f, maxDepth);
 }
 
 void TapeDelay::setFlutterRate(float rateHz)
 {
+    if (std::isnan(rateHz)) return;
     rateHz = std::clamp(rateHz, 0.1f, 20.0f);
+    flutterRateHz_ = rateHz;
     flutterStep_ = { std::cos(kTwoPi * rateHz / sampleRate_), std::sin(kTwoPi * rateHz / sampleRate_) };
 }
 
 void TapeDelay::setLowpass(float freqHz)
 {
+    if (std::isnan(freqHz)) return;
     // Hosts call setters every sample; recompute the six biquads only on
     // a change.
     if (freqHz == lowpassHz_)
@@ -157,6 +184,7 @@ void TapeDelay::setLowpass(float freqHz)
 
 void TapeDelay::setHighpass(float freqHz)
 {
+    if (std::isnan(freqHz)) return;
     if (freqHz == highpassHz_)
         return;
     highpassHz_ = freqHz;
@@ -165,6 +193,8 @@ void TapeDelay::setHighpass(float freqHz)
 
 void TapeDelay::setDrive(float drive)
 {
+    // No upper bound to clamp to, and tanh(inf · 0) is NaN on silent samples.
+    if (!std::isfinite(drive)) return;
     drive_ = std::max(1.0f, drive);
 }
 
@@ -175,6 +205,7 @@ void TapeDelay::setSaturation(bool enabled)
 
 void TapeDelay::setDiffusion(float amount)
 {
+    if (std::isnan(amount)) return;
     diffusion_ = std::clamp(amount, 0.0f, 1.0f);
     gTarget_ = kMaxDiffuseG * diffusion_;
     // Nothing played since reset: no glide needed.
@@ -244,6 +275,7 @@ void TapeDelay::clearLoop(Loop& loop)
 
 void TapeDelay::setStereoOffset(float seconds)
 {
+    if (std::isnan(seconds)) return;
     // Kept in seconds too, so prepare() at another rate keeps the time.
     offsetSec_ = std::clamp(seconds, 0.0f, kMaxOffsetSec);
     offsetSamples_ = offsetSec_ * sampleRate_;
@@ -251,7 +283,9 @@ void TapeDelay::setStereoOffset(float seconds)
 
 void TapeDelay::updateFeedbackFilters()
 {
-    const float hp = std::clamp(highpassHz_, 5.0f, sampleRate_ * 0.45f);
+    // The high-pass stops 5 Hz under the low-pass ceiling, so the low-pass
+    // range [hp + 5, 0.45·sr] below is never empty.
+    const float hp = std::clamp(highpassHz_, 5.0f, sampleRate_ * 0.45f - 5.0f);
     const float lp = std::clamp(lowpassHz_, hp + 5.0f, sampleRate_ * 0.45f);
     for (Loop* loop : { &a_, &b_ })
     {
@@ -374,6 +408,9 @@ std::pair<float, float> TapeDelay::processStereo(float input)
 
 std::pair<float, float> TapeDelay::run(float input, bool stereo)
 {
+    // A non-finite sample is silence: it would otherwise stay in the loop.
+    input = detail::finiteOrZero(input);
+
     // One code path for mono and stereo, so in Offset mode the left channel
     // of processStereo() is bit-identical to process() (in PingPong the left
     // loop is fed from the right one instead of itself).

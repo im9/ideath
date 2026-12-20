@@ -1,4 +1,5 @@
 #include <ideath/FeedbackBuffer.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -6,11 +7,10 @@ namespace ideath {
 
 void FeedbackBuffer::prepare(float sampleRate, float maxLengthSec)
 {
-    sampleRate_ = sampleRate;
-    bufferSize_ = static_cast<int>(maxLengthSec * sampleRate) + 1;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    bufferSize_ = static_cast<int>(detail::bufferSamples(maxLengthSec, sampleRate_)) + 1;
     buffer_.resize(static_cast<size_t>(bufferSize_), 0.0f);
-    crossfadeSamples_ = static_cast<int>(0.005f * sampleRate); // 5ms default
-    rebuildSeamTable();
+    setCrossfade(crossfadeSec_); // kept in seconds (5 ms by default)
     reset();
 }
 
@@ -25,22 +25,31 @@ void FeedbackBuffer::reset()
 
 void FeedbackBuffer::setFeedback(float feedback)
 {
+    if (std::isnan(feedback)) return;
     feedback_ = std::clamp(feedback, 0.0f, 1.0f);
 }
 
 void FeedbackBuffer::setMix(float mix)
 {
+    if (std::isnan(mix)) return;
     mix_ = std::clamp(mix, 0.0f, 1.0f);
 }
 
 void FeedbackBuffer::setSpeed(float speed)
 {
+    if (std::isnan(speed)) return;
     speed_ = std::clamp(speed, -4.0f, 4.0f);
 }
 
 void FeedbackBuffer::setCrossfade(float seconds)
 {
-    crossfadeSamples_ = std::max(0, static_cast<int>(seconds * sampleRate_));
+    if (std::isnan(seconds)) return;
+    crossfadeSec_ = seconds;
+    // Clamped while still a float, so an inf or huge time never reaches the
+    // cast.
+    const float samples = std::clamp(seconds * sampleRate_, 0.0f,
+                                     static_cast<float>(maxCrossfade()));
+    crossfadeSamples_ = static_cast<int>(samples);
     rebuildSeamTable();
 }
 
@@ -172,6 +181,9 @@ float FeedbackBuffer::readInterpolated(double pos) const
 
 float FeedbackBuffer::process(float input)
 {
+    // A non-finite sample is silence: recorded, it would replay every pass.
+    input = detail::finiteOrZero(input);
+
     float output = 0.0f;
 
     switch (mode_)

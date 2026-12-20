@@ -1,4 +1,5 @@
 #include <ideath/BandlimitedNoise.h>
+#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
@@ -16,7 +17,7 @@ BandlimitedNoise::BandlimitedNoise(uint32_t seed)
 
 void BandlimitedNoise::prepare(float sampleRate)
 {
-    sampleRate_ = sampleRate;
+    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     lpState_ = 0.0f;
     recalcCoef();
 }
@@ -29,6 +30,7 @@ void BandlimitedNoise::reset(uint32_t seed)
 
 void BandlimitedNoise::setBandwidth(float bandwidth)
 {
+    if (std::isnan(bandwidth)) return;
     bandwidth_ = std::clamp(bandwidth, 0.0f, 1.0f);
     recalcCoef();
 }

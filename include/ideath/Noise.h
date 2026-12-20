@@ -9,6 +9,8 @@ namespace ideath {
 class Noise
 {
 public:
+    /// Seed 0, which xorshift32 cannot leave, starts from a fixed non-zero
+    /// state instead (in the constructor and in reset()).
     explicit Noise(uint32_t seed = 0x12345678u);
 
     void reset(uint32_t seed = 0x12345678u);

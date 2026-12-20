@@ -133,6 +133,7 @@ if(TN_DSP_BUILD_TESTS)
         tests/test_Oscillator.cpp
         tests/test_Envelope.cpp
         tests/test_Noise.cpp
+        tests/test_NonFinite.cpp
         tests/test_BandlimitedNoise.cpp
         tests/test_Saturation.cpp
         tests/test_Wavetable.cpp

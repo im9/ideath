@@ -9,7 +9,9 @@ namespace ideath {
 class CombFilter
 {
 public:
-    CombFilter() = default;
+    /// Prepared at 44.1 kHz (and the default sizes), so an instance is
+    /// usable before its own prepare().
+    CombFilter() { prepare(44100.0f); }
 
     void prepare(float sampleRate, float maxDelaySec = 0.1f);
     void reset();
