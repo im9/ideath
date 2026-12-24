@@ -23,6 +23,7 @@
 #include <ideath/Reverb.h>
 #include <ideath/HallReverb.h>
 #include <ideath/ShimmerReverb.h>
+#include <ideath/SpringReverb.h>
 #include <ideath/Wavefolder.h>
 #include <ideath/UnisonOscillator.h>
 #include <ideath/FeedbackBuffer.h>
@@ -91,6 +92,7 @@ private:
     Reverb reverb_;
     HallReverb hallReverb_;
     ShimmerReverb shimmerReverb_;
+    SpringReverb springReverb_;
     Wavefolder wavefolder_;
     Saturation::AntialiasedTanh satAa_;
     bool satWasEnabled_ = false;  // edge detect: reset AA state on enable

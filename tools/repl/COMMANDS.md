@@ -192,11 +192,12 @@ One of each kind, by ear:
 | `mbd <low\|mid\|high\|all> up <thresh_dB> [ratio] [cap_dB] [floor_dB]` | Upward compression below the threshold (default −40 dBFS, 4:1), boost at most `cap` (default 21.4 dB) and withdrawn 1 dB per dB toward the floor (default −90 dBFS); nothing at or under the floor is boosted. A lower threshold above the upper one acts as the upper one, a floor above the lower threshold as the lower threshold; cap 0–60 dB, floor −150…0 dBFS. The echo shows the values in effect |
 | `mbd <low\|mid\|high\|all> ar <attack_s> <release_s>` | Gain ballistics: attack while the gain falls (more cut / less boost), release while it rises (default 0.01 / 0.1) |
 | `mbd <low\|mid\|high\|all> gain <dB>` | Band output gain (processed part), ±40 dB |
-| `reverb <room\|hall\|shimmer> [size] [damp] [mix]` | Reverb effect |
+| `reverb <room\|hall\|shimmer\|spring> [size] [damp] [mix]` | Reverb effect |
 | `reverb hall <size> <damp> <mix> <predelay> <moddepth> [modrate]` | Hall with extra params. Size → T60 = 0.5 s · 60^size |
+| `reverb spring <size> <damp> <mix> <predelay> <moddepth> [modrate]` | Spring with extra params (same size → T60 map as hall; above size ≈ 0.6 the tail is a dense wash) |
 | `reverb shimmer <size> <damp> <mix> <shimmer_amount>` | Shimmer with extra params (same size → T60 map as hall) |
-| `reverb predelay <sec>` | Hall / shimmer pre-delay (0–0.12 s) |
-| `reverb mod <depth> [rate]` | Hall / shimmer tank modulation: depth 0–1 (0–1 ms), rate 0.05–5 Hz. Depth also detunes the shimmer voices (up to ±8 cents) |
+| `reverb predelay <sec>` | Hall / shimmer / spring pre-delay (0–0.12 s) |
+| `reverb mod <depth> [rate]` | Hall / shimmer / spring modulation: depth 0–1 (0–1 ms), rate 0.05–5 Hz. Depth also detunes the shimmer voices (up to ±8 cents) |
 | `reverb voice <1\|2> <semitones> [level]` | Shimmer voice interval (−24…+24, fractional OK) and level (0–1). Defaults: voice 1 = +12 @ 1, voice 2 = +19 @ 0 |
 | `reverb mode <feedback\|input>` | Shimmer: `feedback` shifts inside the tank (climbs each pass); `input` shifts once before the tank (no stacking) |
 | `reverb freeze` | Toggle reverb freeze |

@@ -32,6 +32,10 @@ The format is based on Keep a Changelog, adapted for the project's current stage
   linearised loop's characteristic equation
 - `KarplusStrong::getLineDelaySamples()`
 
+- `SpringReverb` — spring reverb with `HallReverb`'s setters, T60 map and
+  level: four coupled dispersive loops behind a 64-section onset chirp, exact
+  T60 in every band including the transition region, click-free freeze.
+  REPL: `reverb spring`
 - `GranularProcessor` additions, all bit-identical to the previous behaviour
   at their defaults: `setSos(amount)` overdubs instead of overwriting (1 keeps
   the buffer and holds the write head, same as freeze);

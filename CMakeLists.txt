@@ -30,6 +30,7 @@ add_library(ideath STATIC
     src/HallReverb.cpp
     src/ReverbTank.cpp
     src/ShimmerReverb.cpp
+    src/SpringReverb.cpp
     src/PeakLimiter.cpp
     src/Compressor.cpp
     src/Wavefolder.cpp
@@ -148,6 +149,7 @@ if(TN_DSP_BUILD_TESTS)
         tests/test_HallReverb.cpp
         tests/test_ReverbTank.cpp
         tests/test_ShimmerReverb.cpp
+        tests/test_SpringReverb.cpp
         tests/test_PeakLimiter.cpp
         tests/test_Compressor.cpp
         tests/test_Wavefolder.cpp

@@ -26,7 +26,7 @@ enum class FilterType { Off, Lowpass, Highpass, Bandpass };
 enum class LfoTarget { Off, Pitch, Filter, Volume };
 enum class LfoWaveform { Sine, Triangle, Square, Saw, SampleAndHold };
 enum class FgTarget { Off, Pitch, Filter, Volume };
-enum class ReverbType { Off, Room, Hall, Shimmer };
+enum class ReverbType { Off, Room, Hall, Shimmer, Spring };
 enum class TapeStereo { Mono, Offset, PingPong };
 enum class ShimmerMode { Feedback, Input };
 
@@ -117,7 +117,7 @@ struct VoiceParams
     float reverbDamp = 0.3f;
     float reverbMix = 0.3f;
     bool reverbFreeze = false;
-    // Hall + Shimmer (shared tank)
+    // Hall + Shimmer (shared tank) + Spring
     float reverbPreDelay = 0.03f;
     float reverbModDepth = 0.5f;
     float reverbModRate = 0.6f;

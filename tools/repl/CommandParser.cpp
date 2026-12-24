@@ -235,9 +235,9 @@ ideath REPL commands:
                                 cap 21.4 dB, no boost under -90 dBFS)
   mbd <low|mid|high|all> ar <attack> <release>   Gain attack / release (s)
   mbd <low|mid|high|all> gain <dB>               Band output gain
-  reverb <room|hall|shimmer> [params]  Reverb (or "reverb off")
-  reverb predelay <sec>         Hall/shimmer pre-delay (0-0.12)
-  reverb mod <depth> [rate]     Hall/shimmer tank modulation (depth 0-1,
+  reverb <room|hall|shimmer|spring> [params]  Reverb (or "reverb off")
+  reverb predelay <sec>         Hall/shimmer/spring pre-delay (0-0.12)
+  reverb mod <depth> [rate]     Hall/shimmer/spring modulation (depth 0-1,
                                 rate 0.05-5 Hz); depth also detunes the
                                 shimmer voices
   reverb voice <1|2> <st> [lvl] Shimmer voice interval (-24..+24) and level
@@ -843,7 +843,7 @@ bool parseCommand(const std::string& line, SharedState& shared)
             return true;
         }
 
-        // Hall / shimmer tank settings: reverb predelay <sec>,
+        // Hall / shimmer / spring settings: reverb predelay <sec>,
         // reverb mod <depth> [rate]
         if (tokens.size() > 1
             && (tokens[1] == "predelay" || tokens[1] == "mod" || tokens[1] == "voice" || tokens[1] == "mode"))
@@ -906,6 +906,7 @@ bool parseCommand(const std::string& line, SharedState& shared)
             if (tokens[1] == "room") shared.staging.reverbType = ReverbType::Room;
             else if (tokens[1] == "hall") shared.staging.reverbType = ReverbType::Hall;
             else if (tokens[1] == "shimmer") shared.staging.reverbType = ReverbType::Shimmer;
+            else if (tokens[1] == "spring") shared.staging.reverbType = ReverbType::Spring;
         }
 
         // Common params: reverb <type> [size] [damp] [mix]
@@ -916,8 +917,9 @@ bool parseCommand(const std::string& line, SharedState& shared)
         if (tokens.size() > 4)
             shared.staging.reverbMix = parseFloat(tokens[4], 0.3f);
 
-        // Hall-specific: reverb hall <size> <damp> <mix> <predelay> <moddepth> [modrate]
-        if (shared.staging.reverbType == ReverbType::Hall)
+        // Hall / spring: reverb <hall|spring> <size> <damp> <mix> <predelay> <moddepth> [modrate]
+        if (shared.staging.reverbType == ReverbType::Hall
+            || shared.staging.reverbType == ReverbType::Spring)
         {
             if (tokens.size() > 5)
                 shared.staging.reverbPreDelay = parseFloat(tokens[5], 0.03f);
@@ -941,6 +943,7 @@ bool parseCommand(const std::string& line, SharedState& shared)
             case ReverbType::Room:    std::cout << "room"; break;
             case ReverbType::Hall:    std::cout << "hall"; break;
             case ReverbType::Shimmer: std::cout << "shimmer"; break;
+            case ReverbType::Spring:  std::cout << "spring"; break;
             default: break;
         }
         std::cout << " size=" << shared.staging.reverbSize

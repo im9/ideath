@@ -62,7 +62,8 @@ Wavefolder, Reverb, HallReverb, UnisonOscillator, FeedbackBuffer
 Voice, Polyphony, FMSynth, ShimmerReverb, CombFilter, TapeDelay, FormantFilter
 
 **Experimental** — API may change in minor releases:
-(none currently — new primitives start here until they ship in a product)
+SpringReverb
+(new primitives start here until they ship in a product)
 
 ## Release Expectations
 

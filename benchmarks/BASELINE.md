@@ -104,6 +104,7 @@ than comparing cross-host.
 | PeakLimiter::processStereo ³       |           5.633 µs |       11.00 |
 | Reverb::process ¹⁰                 |          11.356 µs |       22.18 |
 | HallReverb::process ³ ⁴            |          25.43 µs  |       49.67 |
+| SpringReverb::process ¹²           |          23.82 µs  |       46.51 |
 | ShimmerReverb::process ⁴           |          59.32 µs  |      115.86 |
 | ShimmerReverb::process (two voices) ⁴ |        77.33 µs  |      151.03 |
 | FMSynth::process                   |          19.455 µs |       38.00 |
@@ -525,3 +526,9 @@ than comparing cross-host.
   distance).  In an earlier run of the same comparison BitCrusher (NaN
   held as 0) measured 4.39 → 3.89 and HallReverb (pre-delay stores a
   non-finite sample as 0) 50.61 → 49.23.
+- ¹² `SpringReverb` added 2026-12-25, same Apple M2 Max host (heavily
+  loaded by other work, load average > 200, so read the ratio rather than the
+  absolute times), three runs alternating with `HallReverb::process` at the
+  same settings, medians: SpringReverb 24.46 / 23.82 / 23.81 µs vs HallReverb
+  26.63 / 26.55 / 32.17 µs per 512-sample block → 46.5 vs 52.0 ns/sample
+  (−11 %).  Not measured on an A15.
