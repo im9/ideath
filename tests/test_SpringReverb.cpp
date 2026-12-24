@@ -211,7 +211,8 @@ TEST_CASE("SpringReverb: a click comes back as a rising chirp", "[springreverb]"
     CHECK(std::fabs(hall) < 10.0);
 }
 
-TEST_CASE("SpringReverb: no pitch sticks out more than in HallReverb", "[springreverb]")
+TEST_CASE("SpringReverb: held notes are as even as HallReverb's, nearly so above C7",
+          "[springreverb]")
 {
     // Held sines on every semitone, level over 4 s after 3 s of build-up.  A
     // reverb with few strong modes lets single notes ring out.  HallReverb
@@ -220,11 +221,13 @@ TEST_CASE("SpringReverb: no pitch sticks out more than in HallReverb", "[springr
     // C2–C7: the note-to-note spread must not exceed its own, the loudest
     // note's excess over the mean by no more than 1 dB (one note of 61,
     // level JND).
-    // C#7–D#8 (2.2–5 kHz), the springs' transition region: HallReverb is
-    // far more even here than below, SpringReverb a little less so.  Its
-    // spread may be 1 dB wider (the JND: the added unevenness is itself not
-    // heard), and no note may stick out further than HallReverb's loudest
-    // one between C2 and C7.
+    // C#7–D#8 (2.2–5 kHz), the springs' transition region: SpringReverb is
+    // less even than HallReverb here (documented in the header), and the
+    // limits hold it to a little less, both against HallReverb in the same
+    // octave.  Spread: 1 dB wider at most, one level JND on the statistic
+    // itself (not a claim that the unevenness is inaudible).  Loudest note:
+    // 2 dB further out at most, twice the JND as for kT60Tol, so that a
+    // single note ringing out cannot hide in the spread.
     struct Spread { double sd, peak; };
     auto spread = [](auto make, float size, int first, int last) {
         std::vector<double> d;
@@ -267,9 +270,10 @@ TEST_CASE("SpringReverb: no pitch sticks out more than in HallReverb", "[springr
             const Spread hHigh = spread(
                 [&](float z) { return makeWet<HallReverb>(z, damp); }, size, 97, 111);
             INFO("C#7-D#8, damp " << damp << ": spring sd " << sHigh.sd << " dB, loudest +"
-                                  << sHigh.peak << " dB; hall sd " << hHigh.sd << " dB");
+                                  << sHigh.peak << " dB; hall sd " << hHigh.sd
+                                  << " dB, loudest +" << hHigh.peak << " dB");
             CHECK(sHigh.sd <= hHigh.sd + kLevelTolDb);
-            CHECK(sHigh.peak <= h.peak);
+            CHECK(sHigh.peak <= hHigh.peak + 2.0 * kLevelTolDb);
         }
     }
 }
@@ -407,23 +411,30 @@ static double wobbleHz(float depth, float rateHz)
 TEST_CASE("SpringReverb: modulation bends a held note as much as HallReverb's", "[springreverb]")
 {
     // Same excursion (1 ms) in loops as long on average (67 vs 64 ms), so
-    // the same pitch wobble at the same settings; the two networks scatter
-    // it differently, hence a factor of 2 either way (an octave of depth).
+    // the same pitch wobble at the same settings.  The limit is √2 either
+    // way, the geometric middle between a match and an excursion wrong by a
+    // factor of 2.
     for (float depth : { 0.5f, 1.0f })
     {
         const double s = wobbleHz<SpringReverb>(depth, 0.6f);
         const double h = wobbleHz<HallReverb>(depth, 0.6f);
         INFO("depth " << depth << ": spring " << s << " Hz, hall " << h << " Hz");
-        CHECK(s <= 2.0 * h);
-        CHECK(s >= 0.5 * h);
+        CHECK(s <= std::sqrt(2.0) * h);
+        CHECK(s >= std::sqrt(0.5) * h);
     }
-    // The Doppler shift is 2π·rate·excursion: 6 times the rate gives 6 times
-    // the shift, less what the fixed decorrelator motion adds to both.  At
-    // least 2 must be left.
+    // The Doppler shift is 2π·rate·excursion, so 6 times the rate gives 6
+    // times the shift while the LFO is slow against the decay, and less as
+    // passes from different parts of its cycle mix (period 1.7 s, T60 3.9 s).
+    // At least half of that growth, a factor of 3, must be there.  The
+    // decorrelators' own motion (what is left at depth 0) is independent of
+    // the loops' and comes out in the squares.
+    const double still = wobbleHz<SpringReverb>(0.0f, 0.6f);
     const double slow = wobbleHz<SpringReverb>(1.0f, 0.1f);
     const double fast = wobbleHz<SpringReverb>(1.0f, 0.6f);
-    INFO("rate 0.1 Hz: " << slow << " Hz, rate 0.6 Hz: " << fast << " Hz");
-    CHECK(fast >= 2.0 * slow);
+    INFO("depth 0: " << still << " Hz, rate 0.1 Hz: " << slow << " Hz, rate 0.6 Hz: " << fast
+                     << " Hz");
+    REQUIRE(slow > still);
+    CHECK(fast * fast - still * still >= 9.0 * (slow * slow - still * still));
 }
 
 TEST_CASE("SpringReverb: slow modulation leaves no sidebands of the control rate",
@@ -433,6 +444,9 @@ TEST_CASE("SpringReverb: slow modulation leaves no sidebands of the control rate
     // float spacing of a whole loop length (0.001 samples at 192 kHz) put
     // sidebands at sr/32 ± f.  They must stay under the 16-bit noise floor
     // relative to the tone: −96 dB.
+    // Not a promise for 44.1 / 48 kHz: there the interpolator's own error
+    // on high tones is larger, in HallReverb as well (4 kHz at depth 0.5,
+    // 48 kHz: −68 dB here, −63 dB there), and hides the ramps'.
     for (float sr : { 96000.0f, 192000.0f })
     {
         SpringReverb rev = makeWet<SpringReverb>(0.5f, 0.0f, sr);
@@ -613,12 +627,12 @@ TEST_CASE("SpringReverb: a sine parked on the strongest modes stays within kMaxO
     // loops at rest, the sine exactly on a mode.  The two frequencies come
     // from evaluating the network's transfer function at 48 kHz: its
     // strongest mode, and one near the top where the moving decorrelators
-    // add most.  150 s = 5 T60s of build-up and 8 cycles of the slowest
+    // add much more.  150 s = 5 T60s of build-up and 8 cycles of the slowest
     // decorrelator.
     // A mode is only 1/T60 wide, so the test also checks that it still hits
     // one: 20 dB above the broadband gain √(30 / 3.87) = 2.8 (peak 3.9 for a
     // sine).  If the network changes, look the modes up again.
-    for (double hz : { 4858.43, 19221.45 })
+    for (double hz : { 4858.43, 20777.40 })
     {
         SpringReverb rev = makeWet<SpringReverb>(1.0f, 0.0f);
         rev.setModDepth(0.0f);

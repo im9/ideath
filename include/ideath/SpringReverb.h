@@ -48,6 +48,10 @@ namespace ideath {
 /// range can end its size control there.
 ///
 /// Level: steady-state broadband RMS gain as HallReverb, 0 dB at size 0.5.
+/// Held notes vary in level from semitone to semitone no more than
+/// HallReverb's up to C7; from C#7 to D#8, the springs' transition region,
+/// the standard deviation is up to 0.6 dB larger (1.2 against 0.6 dB at size
+/// 0.5, damp 0).
 ///
 /// Output ceiling: ±kMaxOutput (300) for a steady sine of amplitude 1 at any
 /// setting (loop modulation still).  Derivation: the loop state is
@@ -59,15 +63,18 @@ namespace ideath {
 /// xₖ the input k + 1 passes ago, |g| = 0.5.  With a fixed delay that is an
 /// allpass, but these delays never stop moving, not even at modDepth 0, and
 /// the Doppler shift can turn the passes into line: ≤ g + (1 − g²)/(1 − g)
-/// = 1 + 2g = 2 per stage, two stages → 73.9 · 4 = 296.  (Not in that figure:
-/// where a delay crosses a half sample the interpolator changes its whole-
-/// sample part, which for a few samples can add up to 0.1 to a read at
-/// 10 kHz and 0.56 at 20 kHz.  It is covered by the loops staying well under
-/// 73.9: their strongest mode, computed at 48 kHz, has a gain of 31.8.)
-/// Measured at size 1, damp 0, modDepth 0: 52 on that mode (4858 Hz), 83 on
-/// one at 19.2 kHz; at modDepth 0.5 the same sines stay under 12.  It needs
-/// a sine parked on one mode for tens of seconds; an arbitrary ±1 signal
-/// shaped against the impulse response could reach its L1 norm (≈ 1300).
+/// = 1 + 2g = 2 per stage, two stages → 73.9 · 4 = 296.
+/// That is an estimate, not a strict bound: where a moving delay crosses a
+/// half sample the interpolator changes its whole-sample part, and near
+/// Nyquist the switch adds to the read.  Simulated alone at 20.5 kHz, one
+/// stage reaches 2.6 and two 4.6.  The loops leave the room for it: their
+/// strongest mode, from the transfer function at 44.1–192 kHz, has a gain of
+/// 32.7, not 73.9 → 32.7 · 4.6 = 151.
+/// Measured at 48 kHz, size 1, damp 0, modDepth 0: 52 on the strongest mode
+/// (4858 Hz), 107 on one at 20.8 kHz; at modDepth 0.5 both stay under 10.
+/// It needs a sine parked on one mode for tens of seconds; an arbitrary ±1
+/// signal shaped against the impulse response could reach its L1 norm
+/// (≈ 1300).
 /// Place a PeakLimiter downstream.
 class SpringReverb
 {
