@@ -37,6 +37,7 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **ReverbTank** | Shared reverb core: 8-line Householder FDN, exact T60, modulated lines, decorrelated stereo out (slowly modulated decorrelators: held notes stay wide and centred at every pitch) |
 | **HallReverb** | Hall reverb: pre-delay + ReverbTank (smooth, dense, modulated tail) |
 | **ShimmerReverb** | Shimmer reverb: ReverbTank + two pitch-shift voices (−24…+24 st), feedback or input mode |
+| **SpringReverb** | Spring reverb: four coupled dispersive springs, chirped echoes; HallReverb's setters, T60 map and level |
 | **PeakLimiter** | Lookahead brickwall peak limiter (threshold/release/lookahead), attack ramped across the lookahead, linked stereo mode |
 | **Compressor** | Peak envelope compressor (threshold/ratio/attack/release/makeup/knee); two-stage level detector; a step in level reaches 63 % in the set attack / release time |
 | **MultibandDynamics** | Upward + downward compression per band of a 3-band Crossover: RMS detector, attack/release on the gain (onsets after silence are not boosted), ratio above an upper threshold, boost toward a lower threshold with a cap and a floor (silence stays silent); depth (dry = the crossover sum, phase-aligned), time scale, per-band output gain; mono and stereo-linked |

@@ -30,6 +30,7 @@
 #include <ideath/SVFilter.h>
 #include <ideath/Saturation.h>
 #include <ideath/ShimmerReverb.h>
+#include <ideath/SpringReverb.h>
 #include <ideath/TapeDelay.h>
 #include <ideath/UnisonOscillator.h>
 #include <ideath/Voice.h>
@@ -809,6 +810,29 @@ TEST_CASE("Bench: HallReverb", "[bench]")
     reverb.setMix(0.5f);
 
     BENCHMARK("HallReverb::process")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+        {
+            auto [l, r] = reverb.process(sineAt(i));
+            acc += l + r;
+        }
+        return acc;
+    };
+}
+
+TEST_CASE("Bench: SpringReverb", "[bench]")
+{
+    // HallReverb's settings, so the two rows compare directly.
+    ideath::SpringReverb reverb;
+    reverb.prepare(kSR);
+    reverb.setSize(0.8f);
+    reverb.setDamp(0.3f);
+    reverb.setPreDelay(0.02f);
+    reverb.setModDepth(0.2f);
+    reverb.setMix(0.5f);
+
+    BENCHMARK("SpringReverb::process")
     {
         float acc = 0.0f;
         for (int i = 0; i < kBlock; ++i)

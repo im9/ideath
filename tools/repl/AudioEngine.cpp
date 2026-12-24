@@ -25,6 +25,7 @@ void AudioEngine::prepare(float sampleRate)
     reverb_.prepare(sampleRate);
     hallReverb_.prepare(sampleRate);
     shimmerReverb_.prepare(sampleRate);
+    springReverb_.prepare(sampleRate);
     wavefolder_.prepare(sampleRate);
     waveshaper_.prepare(sampleRate);
     distortion_.prepare(sampleRate);
@@ -1178,6 +1179,18 @@ std::pair<float, float> AudioEngine::process()
                 shimmerReverb_.setMix(params_.reverbMix);
                 shimmerReverb_.setFreeze(params_.reverbFreeze);
                 out = shimmerReverb_.process(sample);
+                break;
+            }
+            case ReverbType::Spring:
+            {
+                springReverb_.setSize(params_.reverbSize);
+                springReverb_.setDamp(params_.reverbDamp);
+                springReverb_.setPreDelay(params_.reverbPreDelay);
+                springReverb_.setModDepth(params_.reverbModDepth);
+                springReverb_.setModRate(params_.reverbModRate);
+                springReverb_.setMix(params_.reverbMix);
+                springReverb_.setFreeze(params_.reverbFreeze);
+                out = springReverb_.process(sample);
                 break;
             }
             default: break;

@@ -65,6 +65,7 @@
 #include <ideath/SVFilter.h>
 #include <ideath/Saturation.h>
 #include <ideath/ShimmerReverb.h>
+#include <ideath/SpringReverb.h>
 #include <ideath/TapeDelay.h>
 #include <ideath/UnisonOscillator.h>
 #include <ideath/Voice.h>
@@ -789,6 +790,25 @@ TEST_CASE("NonFinite: HallReverb", "[nonfinite]")
         p.setModRate(1.0f); p.setMix(0.5f);
     };
     r.step = [](HallReverb& p, float x) { return stereo(p.process(x)); };
+    r.setters = {
+        S(setSize(v), 0.4f), S(setDamp(v), 0.6f), S(setPreDelay(v), 0.02f),
+        S(setModDepth(v), 0.3f), S(setModRate(v), 2.0f), S(setMix(v), 0.7f),
+    };
+    r.hasInput = true;
+    r.settle = 0; // the dry part passes the sample itself
+    checkAll(r);
+}
+
+TEST_CASE("NonFinite: SpringReverb", "[nonfinite]")
+{
+    Rig<SpringReverb> r;
+    r.name = "SpringReverb";
+    r.prepare = prepareRate<SpringReverb>();
+    r.configure = [](SpringReverb& p) {
+        p.setSize(0.6f); p.setDamp(0.4f); p.setPreDelay(0.01f); p.setModDepth(0.5f);
+        p.setModRate(1.0f); p.setMix(0.5f);
+    };
+    r.step = [](SpringReverb& p, float x) { return stereo(p.process(x)); };
     r.setters = {
         S(setSize(v), 0.4f), S(setDamp(v), 0.6f), S(setPreDelay(v), 0.02f),
         S(setModDepth(v), 0.3f), S(setModRate(v), 2.0f), S(setMix(v), 0.7f),
