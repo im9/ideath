@@ -231,6 +231,7 @@ private:
     void  trySpawnGrain();
     float renderGrain(Grain& g) const;
     float reverseSeamGain(const Grain& g) const;
+    void restartRng();                  // from the seed
     float nextUniform01();              // xorshift32 in [0, 1)
     float nextUniformPM1();             // xorshift32 in [-1, +1)
 

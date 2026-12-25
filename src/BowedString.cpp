@@ -1,4 +1,5 @@
 #include <ideath/BowedString.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 
 #include <algorithm>
@@ -8,9 +9,12 @@
 
 namespace ideath {
 
-namespace {
+using detail::kAntiDenormal;
+using detail::kPiD;
+using detail::kTwoPiD;
+using detail::nextPow2;
 
-constexpr double kPi = 3.14159265358979323846;
+namespace {
 
 /// Phase delay (samples) of the one-pole y = (1 − c)·x + c·y[n−1] at ω.
 double onePolePhaseDelay(double c, double w)
@@ -41,7 +45,7 @@ BowedString::Loop BowedString::computeLoop(float sampleRate, float frequency,
     Loop l;
     const double c = kMaxBridgeLowpass * damp;
     l.lowpass = static_cast<float>(c);
-    const double w = 2.0 * kPi * f / sr;
+    const double w = kTwoPiD * f / sr;
 
     // Loop length: one period minus the low-pass phase delay at f0, so the
     // loop as a whole (both segments + low-pass) is one period.  Reads
@@ -101,7 +105,7 @@ float BowedString::minimumPressure(float sampleRate, float frequency,
     const Loop l = computeLoop(sampleRate, frequency, position, damping);
     const double f  = std::clamp(frequency, kMinFreq, std::max(kMinFreq, sampleRate * 0.45f));
     const double beta = std::clamp(position, kMinPosition, kMaxPosition);
-    const double w0 = 2.0 * kPi * f / sampleRate;
+    const double w0 = kTwoPiD * f / sampleRate;
 
     // Linearised loop about the sliding rest state.  With A = −z^−Dn·I(z)
     // (nut segment + interpolator + nut inversion) and
@@ -132,8 +136,8 @@ float BowedString::minimumPressure(float sampleRate, float frequency,
     // phase, so no sign change of Im k between neighbouring modes is
     // skipped).
     const double nMax = std::max(16.0, 1.0 / (2.0 * beta) + 8.0);
-    const bool reachesNyquist = w0 * (nMax + 0.5) >= kPi;
-    const double wMax = reachesNyquist ? kPi * 0.9999 : w0 * (nMax + 0.5);
+    const bool reachesNyquist = w0 * (nMax + 0.5) >= kPiD;
+    const double wMax = reachesNyquist ? kPiD * 0.9999 : w0 * (nMax + 0.5);
     const int steps = static_cast<int>(std::ceil(24.0 * wMax / w0));
 
     double kCrit = std::numeric_limits<double>::infinity();
@@ -146,7 +150,7 @@ float BowedString::minimumPressure(float sampleRate, float frequency,
     // At z = −1 both A and B are real, so k(π) is real: a root can reach the
     // unit circle there without Im k changing sign.
     if (reachesNyquist)
-        accept(kAt(kPi));
+        accept(kAt(kPiD));
 
     double wPrev = 1e-9;
     C kPrev = kAt(wPrev);
@@ -220,8 +224,7 @@ void BowedString::prepare(float sampleRate)
     // Both buffers hold up to one period at the lowest pitch plus the
     // interpolation neighbour; round up to a power of two for masking.
     const int needed = static_cast<int>(std::ceil(sampleRate_ / kMinFreq)) + 4;
-    int size = 1;
-    while (size < needed) size <<= 1;
+    const int size = nextPow2(needed);
     bridgeBuf_.assign(static_cast<size_t>(size), 0.0f);
     nutBuf_.assign(static_cast<size_t>(size), 0.0f);
     mask_ = size - 1;
@@ -309,7 +312,7 @@ float BowedString::process()
     //    buffer holds the wave on its way to the bridge; reading it at the
     //    round-trip delay and reflecting here is the same as reflecting at
     //    the bridge and travelling back.)
-    lpState_ = (1.0f - loop_.lowpass) * fromBridge + loop_.lowpass * lpState_ + 1e-25f;
+    lpState_ = (1.0f - loop_.lowpass) * fromBridge + loop_.lowpass * lpState_ + kAntiDenormal;
     const float bridgeRefl = -loop_.loopGain * lpState_;
     const float nutRefl    = -fromNut;
 
@@ -327,8 +330,8 @@ float BowedString::process()
     // 4. Outgoing waves: each side passes the wave from the other side
     //    plus the bow's contribution.
     const size_t wp = static_cast<size_t>(writePos_);
-    nutBuf_[wp]    = bridgeRefl + added + 1e-25f;
-    bridgeBuf_[wp] = nutRefl + added + 1e-25f;
+    nutBuf_[wp]    = bridgeRefl + added + kAntiDenormal;
+    bridgeBuf_[wp] = nutRefl + added + kAntiDenormal;
     writePos_ = (writePos_ + 1) & mask_;
 
     return kOutputGain * fromBridge;

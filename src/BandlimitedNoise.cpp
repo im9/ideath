@@ -1,13 +1,13 @@
 #include <ideath/BandlimitedNoise.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
 namespace ideath {
+
+using detail::kAntiDenormal;
+using detail::kTwoPi;
 
 BandlimitedNoise::BandlimitedNoise(uint32_t seed)
     : state_(seed)
@@ -58,7 +58,7 @@ void BandlimitedNoise::recalcCoef()
     const float logMin = std::log(kMinHz);
     const float logMax = std::log(maxHz);
     const float fc = std::exp(logMin + (logMax - logMin) * bandwidth_);
-    const float x = 2.0f * static_cast<float>(M_PI) * fc / sampleRate_;
+    const float x = kTwoPi * fc / sampleRate_;
     coef_ = 1.0f - std::exp(-x);
     // Numerical floor: keep coef in (0, 1].
     if (coef_ < 1e-7f) coef_ = 1e-7f;
@@ -67,13 +67,8 @@ void BandlimitedNoise::recalcCoef()
 
 float BandlimitedNoise::process()
 {
-    // xorshift32 — same stream as ideath::Noise so Bandwidth=1 is byte-equiv.
-    state_ ^= state_ << 13;
-    state_ ^= state_ >> 17;
-    state_ ^= state_ << 5;
-
-    constexpr float kScale = 2.0f / 4294967295.0f;
-    const float white = static_cast<float>(state_) * kScale - 1.0f;
+    // Same stream as ideath::Noise, so bandwidth 1 is byte-equivalent.
+    const float white = detail::nextBipolar(state_);
 
     if (coef_ >= 1.0f)
     {
@@ -82,7 +77,7 @@ float BandlimitedNoise::process()
     }
 
     // Standard one-pole IIR LP, with denormal DC offset on the feedback path.
-    lpState_ += coef_ * (white - lpState_) + 1e-25f;
+    lpState_ += coef_ * (white - lpState_) + kAntiDenormal;
     return lpState_;
 }
 

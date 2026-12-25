@@ -1,18 +1,14 @@
 #include <ideath/Phaser.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
 namespace ideath {
 
-// Denormal DC injection matches the library convention (see CLAUDE.md).
-// Applied to the allpass state buffers each sample.
-static constexpr float kAntiDenormal = 1e-25f;
-static constexpr float kTwoPi        = 6.28318530717958647692f;
+using detail::kAntiDenormal;
+using detail::kPi;
+using detail::kTwoPi;
 
 // Max sweep in octaves per unit of `depth`.  depth = 1 → ±2 octaves → the
 // centre frequency spans a factor of 16 across one LFO cycle.  This is the
@@ -95,7 +91,7 @@ float Phaser::process(float in)
     //    a = (tan(π fc / sr) − 1) / (tan(π fc / sr) + 1)
     //    Places the -90° phase point at fc.  Derivation: bilinear transform
     //    of an analog allpass with pole at ω_c.
-    const float t = std::tan(static_cast<float>(M_PI) * fc / sampleRate_);
+    const float t = std::tan(kPi * fc / sampleRate_);
     const float a = (t - 1.0f) / (t + 1.0f);
 
     // 3) Feedback: tap the last-stage output back into the cascade input.

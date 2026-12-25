@@ -1,4 +1,5 @@
 #include <ideath/KarplusStrong.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 
 #include <algorithm>
@@ -6,10 +7,8 @@
 
 namespace ideath {
 
-namespace {
-constexpr float kPi = 3.14159265358979323846f;
-constexpr double kPiD = 3.14159265358979323846;
-} // namespace
+using detail::kTwoPi;
+using detail::kTwoPiD;
 
 void KarplusStrong::prepare(float sampleRate)
 {
@@ -128,7 +127,7 @@ void KarplusStrong::pluck()
     else if (exciterTone_ > 0.5f)
     {
         tone_.mode  = ToneFilter::Mode::Hard;
-        tone_.pole  = static_cast<float>(std::exp(-2.0 * kPiD * kHardShelfHz / sampleRate_));
+        tone_.pole  = static_cast<float>(std::exp(-kTwoPiD * kHardShelfHz / sampleRate_));
         tone_.shelf = (2.0f * exciterTone_ - 1.0f) * kHardShelfGain;
     }
 
@@ -320,7 +319,7 @@ void KarplusStrong::recomputeLoopDelay()
     // [0, 1] (at d = 1 it is (π − ω0) / (2ω0)), so L = P − τ_LP stays above
     // 1.5π/ω0 > 1 sample across the whole clamped pitch range, and the
     // line never has to be shorter than the one sample DelayLine needs.
-    const double w  = 2.0 * kPiD * static_cast<double>(frequency_)
+    const double w  = kTwoPiD * static_cast<double>(frequency_)
                     / static_cast<double>(sampleRate_);
     const double d  = static_cast<double>(damping_);
     const double tauLp = std::atan2(d * std::sin(w), 1.0 - d * std::cos(w)) / w;
@@ -377,7 +376,7 @@ float KarplusStrong::filterMagnitudeAtPitch() const
     // Transfer fn:   H(z) = (1-d) / (1 - d z^-1)
     // |H(e^jω)|^2 = (1-d)^2 / (1 - 2 d cos ω + d^2)
     // Evaluated at the loop fundamental ω = 2π f0 / fs.
-    const float omega = 2.0f * kPi * frequency_ / sampleRate_;
+    const float omega = kTwoPi * frequency_ / sampleRate_;
     const float d = damping_;
     const float num   = (1.0f - d);
     const float denom = std::sqrt(1.0f - 2.0f * d * std::cos(omega) + d * d);
@@ -407,7 +406,7 @@ void KarplusStrong::recomputeLoopGain()
     // shortened by the LP's phase delay). Without this, more damping — or a
     // fraction near ½ at high pitch — silently shortens the decay; the spec
     // calls out this compensation as required behaviour.
-    const float omega = 2.0f * kPi * frequency_ / sampleRate_;
+    const float omega = kTwoPi * frequency_ / sampleRate_;
     const float a = lineFrac_;
     const float interpMag = std::sqrt((1.0f - a) * (1.0f - a) + a * a
                                       + 2.0f * a * (1.0f - a) * std::cos(omega));

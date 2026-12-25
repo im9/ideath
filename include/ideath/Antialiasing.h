@@ -64,6 +64,17 @@ public:
     void upsample(float x, float& even, float& odd);
     float downsample(float even, float odd);
 
+    /// x at 2× through `f`, one call per 2× sample, and back.
+    template <class F>
+    float process(float x, F&& f)
+    {
+        float even, odd;
+        upsample(x, even, odd);
+        const float fe = f(even);
+        const float fo = f(odd);
+        return downsample(fe, fo);
+    }
+
 private:
     // Newest-first histories, each written twice (at i and i + N) so a
     // contiguous window of N samples is always readable from the index.
@@ -75,6 +86,19 @@ private:
     int oddIdx_ = 0;
     int evenIdx_ = 0;
 };
+
+/// Delay in base-rate samples of a shaper running in `mode`: first-order
+/// ADAA adds half a sample at its own rate.
+inline float adaaLatency(Antialiasing mode)
+{
+    switch (mode)
+    {
+        case Antialiasing::Adaa:   return 0.5f;
+        case Antialiasing::Adaa2x: return Halfband2x::kLatency + 0.25f;
+        case Antialiasing::Off:    break;
+    }
+    return 0.0f;
+}
 
 } // namespace detail
 } // namespace ideath

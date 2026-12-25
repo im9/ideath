@@ -1,5 +1,4 @@
 #include "ideath/Voice.h"
-#include "ideath/Saturation.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
@@ -115,8 +114,6 @@ void Voice::setFilter(FilterType type, float freqHz, float q)
 {
     if (std::isnan(freqHz) || std::isnan(q)) return;
     filterType_ = type;
-    filterFreq_ = freqHz;
-    filterQ_ = q;
 
     if (type == FilterType::Off)
         return;

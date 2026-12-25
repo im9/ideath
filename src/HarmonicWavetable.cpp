@@ -1,14 +1,13 @@
 #include <ideath/HarmonicWavetable.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <cmath>
 #include <algorithm>
 #include <vector>
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
 namespace ideath {
+
+using detail::kTwoPiD;
 
 namespace {
 
@@ -29,7 +28,6 @@ std::vector<float> buildTables()
                   "harmonic count must stay below the table's Nyquist");
 
     std::vector<float> tables(static_cast<size_t>(kNumTables) * kTableSize, 0.0f);
-    const double twoPi = 2.0 * M_PI;
 
     for (int t = 0; t < kNumTables; ++t)
     {
@@ -42,7 +40,7 @@ std::vector<float> buildTables()
             for (int i = 0; i < kTableSize; ++i)
             {
                 table[i] += static_cast<float>(
-                    amp * std::sin(twoPi * static_cast<double>(h)
+                    amp * std::sin(kTwoPiD * static_cast<double>(h)
                                    * static_cast<double>(i)
                                    / static_cast<double>(kTableSize)));
             }

@@ -44,7 +44,7 @@ public:
 
     /// Delay of the output against the input in samples: 0 (Off),
     /// 0.5 (Adaa), 22.75 (Adaa2x).  Same for dry and wet.
-    float latencySamples() const;
+    float latencySamples() const { return detail::adaaLatency(mode_); }
 
     /// Process one sample.  Off with mix 0 returns the input unchanged
     /// without evaluating sin (bit-exact with the full formula whenever
@@ -55,7 +55,6 @@ private:
     float adaa(float x); // one ADAA step (dry/wet mixed) at the current rate
     float processAntialiased(float input);
 
-    float sampleRate_ = 44100.0f;
     float drive_ = 1.0f;
     float mix_ = 1.0f;
     Antialiasing mode_ = Antialiasing::Off;

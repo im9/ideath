@@ -1,4 +1,5 @@
 #include <ideath/WavetableBank.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 
 #include <algorithm>
@@ -7,11 +8,12 @@
 
 namespace ideath {
 
+using detail::kPiD;
+using detail::kTwoPiD;
+
 namespace {
 
 constexpr int kTwiddleBase = 4096; // largest table: every FFT size divides it
-constexpr double kPi = 3.14159265358979323846264338327950;
-constexpr double kTwoPi = 2.0 * kPi;
 
 // e^{+2πi j/4096}, j = 0..2047.  Built once per process (first constructor),
 // shared read-only by every instance.
@@ -21,7 +23,7 @@ const std::vector<std::complex<float>>& twiddles()
         std::vector<std::complex<float>> t(kTwiddleBase / 2);
         for (int j = 0; j < kTwiddleBase / 2; ++j)
         {
-            const double a = kTwoPi * j / kTwiddleBase;
+            const double a = kTwoPiD * j / kTwiddleBase;
             t[static_cast<size_t>(j)] = {static_cast<float>(std::cos(a)), static_cast<float>(std::sin(a))};
         }
         return t;
@@ -38,7 +40,7 @@ const std::vector<float>& droopCompensation()
         t[0] = 1.0f;
         for (int j = 1; j <= WavetableBank::kMaxHarmonics; ++j)
         {
-            const double x = kPi * j / kTwiddleBase;
+            const double x = kPiD * j / kTwiddleBase;
             const double s = std::sin(x) / x;
             t[static_cast<size_t>(j)] = static_cast<float>(1.0 / (s * s));
         }
@@ -438,7 +440,7 @@ bool WavetableBank::spectrumChunk()
         for (int i = 0; i < kMaxHarmonics; ++i)
         {
             const double a = sourceAt(i);
-            const double p = sourceAt(kMaxHarmonics + i) - 0.5 * kPi;
+            const double p = sourceAt(kMaxHarmonics + i) - 0.5 * kPiD;
             spectrum_[static_cast<size_t>(i)] = {static_cast<float>(a * std::cos(p)),
                                                  static_cast<float>(a * std::sin(p))};
         }
@@ -490,7 +492,7 @@ bool WavetableBank::spectrumChunk()
         return keep == 0;
     }
     const int h = jobIndex_;
-    const double w = -kTwoPi * h / len;
+    const double w = -kTwoPiD * h / len;
     const std::complex<double> rot(std::cos(w), std::sin(w));
     std::complex<double> z(1.0, 0.0), acc(0.0, 0.0);
     for (int i = 0; i < len; ++i)

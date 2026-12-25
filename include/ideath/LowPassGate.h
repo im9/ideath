@@ -28,10 +28,9 @@ namespace ideath {
 /// brightness sweep AND the actual photoresistor-conductance-vs-current
 /// curve being roughly logarithmic.
 ///
-/// This is the v1 acceptance-bar implementation per the request: ~1 ms
-/// attack, exponential `damping`-controlled fall, VCA × VCF coupled to
-/// the same envelope.  Strict vactrol hysteresis (downward response
-/// slower than upward by a separate time constant) is a v2 nicety.
+/// The attack takes ~1 ms, the fall is exponential and set by `damping`; VCA
+/// and VCF follow the same envelope.  A vactrol's hysteresis beyond that
+/// (level-dependent fall time) is not modelled.
 ///
 /// Output bound: carrier in [-1, 1], LP DC gain = 1 (RBJ LP, Q=0.707
 /// peaks at ≈ +1 dB ≈ ×1.12), envelope ∈ [0, velocity], velocity ≤ 1

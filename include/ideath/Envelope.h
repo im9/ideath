@@ -106,8 +106,6 @@ private:
     float releaseStartLevel_ = 0.0f;
     float attackStartLevel_ = 0.0f; // > 0 only for an attack resumed by the loop
     bool loop_ = false;
-
-    static float calcCoef(float timeSeconds, float sampleRate);
 };
 
 /// Attack/Release envelope for slow fade in/out (per-layer swells, gates).

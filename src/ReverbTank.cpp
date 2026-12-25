@@ -1,12 +1,17 @@
 #include <ideath/ReverbTank.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
 
-static constexpr float kTwoPi = 6.283185307f;
-static constexpr float kAntiDenormal = 1e-25f;
+using detail::kAntiDenormal;
+using detail::kPi;
+using detail::kTwoPi;
+using detail::kTwoPiD;
+using detail::nextPow2;
+using detail::rotatePhasor;
 
 // Line lengths at 48 kHz (samples): mutually prime, 41.6–85.3 ms, sum
 // 24 676 (0.514 s).  Total delay ≥ ~0.15 × T60 keeps the modal density
@@ -72,14 +77,6 @@ static double decorrRate(int stage)
     return ReverbTank::kDecorrModRateMinHz * std::pow(ratio, stage / 7.0);
 }
 
-static int nextPow2(int n)
-{
-    int p = 1;
-    while (p < n)
-        p <<= 1;
-    return p;
-}
-
 // Damping low-pass: 2nd-order Butterworth, bilinear.  Its magnitude is
 // |H|² = 1 / (1 + (Ω/Ω_c)⁴), Ω = tan(πf/sr): DC gain exactly 1 and a
 // fourth-power roll-off, so the low end keeps the Jot decay.  (A one-pole
@@ -105,7 +102,7 @@ static constexpr float kNoDampCorner = 0.49f;
 
 static float butterMag2(float omegaC, float hz, float sampleRate)
 {
-    const float r = std::tan(3.14159265f * hz / sampleRate) / omegaC;
+    const float r = std::tan(kPi * hz / sampleRate) / omegaC;
     return 1.0f / (1.0f + r * r * r * r);
 }
 
@@ -157,7 +154,7 @@ void ReverbTank::prepare(float sampleRate)
         d.buffer.assign(static_cast<size_t>(size), 0.0f);
         d.mask = size - 1;
         d.g = g;
-        const double w = 6.283185307179586 * decorrRate(stage) * kDecorrControlSamples
+        const double w = kTwoPiD * decorrRate(stage) * kDecorrControlSamples
                          / sampleRate;
         d.step = { static_cast<float>(std::cos(w)), static_cast<float>(std::sin(w)) };
     };
@@ -212,7 +209,7 @@ void ReverbTank::reset()
             std::fill(d.buffer.begin(), d.buffer.end(), 0.0f);
             d.write = 0;
             d.apState = 0.0f;
-            const double ph = 6.283185307179586 * (2 * k + side) / 8.0;
+            const double ph = kTwoPiD * (2 * k + side) / 8.0;
             d.lfo = { static_cast<float>(std::cos(ph)), static_cast<float>(std::sin(ph)) };
             d.delay = d.length + d.excursion * d.lfo.im;
             d.delayStep = 0.0f;
@@ -238,18 +235,6 @@ float ReverbTank::Diffuser::process(float x)
     if (++index >= size)
         index = 0;
     return delayed - g * w;
-}
-
-// Rotate a unit phasor by one step, then pull the magnitude back to 1 with
-// one Newton step for 1/√(re² + im²) (error O(ε²) per sample, so it cannot
-// drift).
-static inline void rotatePhasor(float& re, float& im, float stepRe, float stepIm)
-{
-    const float r = re * stepRe - im * stepIm;
-    const float i = re * stepIm + im * stepRe;
-    const float g = 1.5f - 0.5f * (r * r + i * i);
-    re = r * g;
-    im = i * g;
 }
 
 // First-order allpass (Thiran) fractional-delay read of a power-of-two
@@ -316,7 +301,7 @@ void ReverbTank::setModRate(float rateHz)
     if (std::isnan(rateHz)) return;
     modRate_ = std::clamp(rateHz, 0.05f, 5.0f);
     // Only the step changes; the phasors keep their phase (no jump).
-    const double w1 = 6.283185307179586 * modRate_ / sampleRate_;
+    const double w1 = kTwoPiD * modRate_ / sampleRate_;
     const double w2 = w1 * kLfo2Ratio;
     lfoStep1_ = { static_cast<float>(std::cos(w1)), static_cast<float>(std::sin(w1)) };
     lfoStep2_ = { static_cast<float>(std::cos(w2)), static_cast<float>(std::sin(w2)) };
@@ -343,8 +328,8 @@ void ReverbTank::updateGains()
     // rounding residue of a few ulp at damp 0, which put about 1 line in
     // 1600 at a corner of 7–16 instead of the clamp.)
     const float refHz = std::min(kDampRefHz, 0.45f * sampleRate_);
-    const float omegaRef = std::tan(3.14159265f * refHz / sampleRate_);
-    const float omegaMax = std::tan(3.14159265f * kNoDampCorner);
+    const float omegaRef = std::tan(kPi * refHz / sampleRate_);
+    const float omegaMax = std::tan(kPi * kNoDampCorner);
 
     float loss = 0.0f;
     for (Line& line : lines_)
@@ -429,8 +414,8 @@ std::pair<float, float> ReverbTank::process(float input)
     const float c1 = lfo1_.re;
     const float s2 = lfo2_.im;
     const float c2 = lfo2_.re;
-    rotatePhasor(lfo1_.re, lfo1_.im, lfoStep1_.re, lfoStep1_.im);
-    rotatePhasor(lfo2_.re, lfo2_.im, lfoStep2_.re, lfoStep2_.im);
+    rotatePhasor(lfo1_, lfoStep1_);
+    rotatePhasor(lfo2_, lfoStep2_);
     lfoOut_ = c2;
     const float mod[kLines] = { s1, c1, -s1, -c1, s2, c2, -s2, -c2 };
 
@@ -484,7 +469,7 @@ std::pair<float, float> ReverbTank::process(float input)
         for (auto* chain : { &decorrLeft_, &decorrRight_ })
             for (ModDiffuser& d : *chain)
             {
-                rotatePhasor(d.lfo.re, d.lfo.im, d.step.re, d.step.im);
+                rotatePhasor(d.lfo, d.step);
                 const float target = d.length + d.excursion * d.lfo.im;
                 d.delayStep = (target - d.delay) * (1.0f / kDecorrControlSamples);
             }

@@ -9,11 +9,15 @@
 
 namespace ideath {
 
+using detail::kAntiDenormal;
+using detail::kPi;
+using detail::kPiD;
+using detail::kTwoPi;
+using detail::kTwoPiD;
+
 namespace {
 
-constexpr float kTwoPi = 6.28318530717958647692f;
 constexpr float kHalfPi = 1.57079632679489661923f;
-constexpr double kPiD = 3.14159265358979323846;
 constexpr float kInvTwoPi = 0.15915494309189533577f;
 
 constexpr int kSize = 4096;
@@ -33,7 +37,7 @@ struct ShapeTables
     {
         std::vector<double> sine(kSize);
         for (int n = 0; n < kSize; ++n)
-            sine[static_cast<size_t>(n)] = std::sin(2.0 * kPiD * n / kSize);
+            sine[static_cast<size_t>(n)] = std::sin(kTwoPiD * n / kSize);
 
         std::vector<double> acc(kSize);
         std::vector<double> levels(static_cast<size_t>(kLevels * kSize));
@@ -107,10 +111,7 @@ inline float roughLog2(float x)
 
 inline float randomSign(uint32_t& s)
 {
-    s ^= s << 13;
-    s ^= s >> 17;
-    s ^= s << 5;
-    return (s & 0x80000000u) ? 1.0f : -1.0f;
+    return (detail::xorshift32(s) & 0x80000000u) ? 1.0f : -1.0f;
 }
 
 MatrixKind clampKind(MatrixKind k)
@@ -158,16 +159,22 @@ void BasicMatrixSynth<N>::onReset()
 {
     for (int op = 0; op < N; ++op)
     {
-        Ext& x = ext_[op];
         takePendingKind(op); // idle from here on: a deferred kind applies
-        clearKindState(op);
-        x.pmPrev = 0.0f;
-        x.pitchOct = 0.0f;
-        x.pitchMul = 1.0;
-        x.rng = seedFor(op);
-        x.noiseA = randomSign(x.rng);
-        x.noiseB = randomSign(x.rng);
+        restartKind(op);
+        ext_[op].pitchOct = 0.0f;
+        ext_[op].pitchMul = 1.0;
     }
+}
+
+template <int N>
+void BasicMatrixSynth<N>::restartKind(int op)
+{
+    clearKindState(op);
+    Ext& x = ext_[op];
+    x.pmPrev = 0.0f;
+    x.rng = seedFor(op);
+    x.noiseA = randomSign(x.rng);
+    x.noiseB = randomSign(x.rng);
 }
 
 template <int N>
@@ -194,17 +201,7 @@ void BasicMatrixSynth<N>::onRestart()
     for (int op = 0; op < N; ++op)
     {
         startPitchEnvelope(op);
-        if (this->phaseReset_)
-        {
-            // Same start as a fresh voice: kind state, noise sequence and
-            // the shape tables' phase history from zero.
-            Ext& x = ext_[op];
-            clearKindState(op);
-            x.pmPrev = 0.0f;
-            x.rng = seedFor(op);
-            x.noiseA = randomSign(x.rng);
-            x.noiseB = randomSign(x.rng);
-        }
+        if (this->phaseReset_) restartKind(op);
     }
 }
 
@@ -263,10 +260,8 @@ void BasicMatrixSynth<N>::startPitchEnvelope(int op)
 template <int N>
 void BasicMatrixSynth<N>::updatePitchCoef(int op)
 {
-    // Same −60 dB convention as AdsrEnvelope::calcCoef: the offset falls to
-    // 1/1000 in `fall` seconds (at least one sample).
-    const float samples = std::max(1.0f, ext_[op].pitchFall * this->rate_);
-    ext_[op].pitchCoef = std::exp(-6.9078f / samples);
+    // The offset falls to 1/1000 in `fall` seconds, as an AdsrEnvelope decay.
+    ext_[op].pitchCoef = detail::decayCoef60(ext_[op].pitchFall, this->rate_);
 }
 
 // --- Staging -------------------------------------------------------------
@@ -555,7 +550,7 @@ void BasicMatrixSynth<N>::updateFilter(Ext& x, float cutoff)
     x.cachedCutoff = cutoff;
     x.cachedRes = res;
     const float q = 0.5f * std::pow(40.0f, res);
-    x.g = std::tan(3.14159265358979323846f * cutoff);
+    x.g = std::tan(kPi * cutoff);
     x.k = 1.0f / q;
     x.a1 = 1.0f / (1.0f + x.g * (x.g + x.k));
     x.a2 = x.g * x.a1;
@@ -567,11 +562,22 @@ void BasicMatrixSynth<N>::updateFilter(Ext& x, float cutoff)
 }
 
 template <int N>
-IDEATH_MATRIX_INLINE void BasicMatrixSynth<N>::renderOperators(float* y)
+IDEATH_DETAIL_FORCE_INLINE float BasicMatrixSynth<N>::sumAmounts(const float* y, int dst) const
+{
+    const auto& mod = this->mod_;
+    float sum = 0.0f;
+    for (int src = 0; src < dst; ++src)
+        sum += mod[src][dst].value * kInvMaxIndex * y[src];
+    for (int src = dst + 1; src < N; ++src)
+        sum += mod[src][dst].value * kInvMaxIndex * this->ops_[src].y1;
+    return sum;
+}
+
+template <int N>
+IDEATH_DETAIL_FORCE_INLINE void BasicMatrixSynth<N>::renderOperators(float* y)
 {
     auto& ops = this->ops_;
     const auto& mod = this->mod_;
-    constexpr float kInvMax = 1.0f / (4.0f * 3.14159265358979323846f); // edge radians → amount
 
     // Every operator a sine Tone with no pitch envelope moving: MatrixFM's
     // straight-line loop (no per-operator dispatch), same arithmetic.
@@ -583,18 +589,12 @@ IDEATH_MATRIX_INLINE void BasicMatrixSynth<N>::renderOperators(float* y)
         for (int dst = 0; dst < N; ++dst)
         {
             auto& op = ops[dst];
-            float pm = mod[dst][dst].value * 0.5f * (op.y1 + op.y2);
-            for (int src = 0; src < dst; ++src)
-                pm += mod[src][dst].value * y[src];
-            for (int src = dst + 1; src < N; ++src)
-                pm += mod[src][dst].value * ops[src].y1;
+            const float pm = this->addInputs(this->selfFeedback(dst), y, dst);
 
-            const float env = op.env.process();
-            const float gain = env * this->level_[dst].value * op.velFactor;
+            const float gain = this->nextGain(dst);
             y[dst] = gain != 0.0f ? std::sin(kTwoPi * static_cast<float>(op.phase) + pm) * gain : 0.0f;
             ext_[dst].pmPrev = pm;
-            op.phase += op.phaseInc;
-            op.phase -= std::floor(op.phase);
+            this->advancePhase(op, op.phaseInc);
         }
         return;
     }
@@ -610,14 +610,9 @@ IDEATH_MATRIX_INLINE void BasicMatrixSynth<N>::renderOperators(float* y)
             case Kind::Tone:
             {
                 // Exactly MatrixFM's phase input and sine (header: Edges).
-                float pm = mod[dst][dst].value * 0.5f * (op.y1 + op.y2);
-                for (int src = 0; src < dst; ++src)
-                    pm += mod[src][dst].value * y[src];
-                for (int src = dst + 1; src < N; ++src)
-                    pm += mod[src][dst].value * ops[src].y1;
+                const float pm = this->addInputs(this->selfFeedback(dst), y, dst);
 
-                const float env = op.env.process();
-                const float gain = env * this->level_[dst].value * op.velFactor;
+                const float gain = this->nextGain(dst);
                 // Shape 0 inline (the sine, MatrixFM's expression); other
                 // shapes through the tables.
                 if (gain == 0.0f)
@@ -627,42 +622,34 @@ IDEATH_MATRIX_INLINE void BasicMatrixSynth<N>::renderOperators(float* y)
                 else
                     y[dst] = wave(x, op.phase, pm, static_cast<float>(inc)) * gain;
                 x.pmPrev = pm;
-                op.phase += inc;
-                op.phase -= std::floor(op.phase);
+                this->advancePhase(op, inc);
                 break;
             }
             case Kind::Ring:
             {
-                const float fb = mod[dst][dst].value * 0.5f * (op.y1 + op.y2);
+                const float fb = this->selfFeedback(dst);
                 float factor = 1.0f;
                 for (int src = 0; src < N; ++src)
                 {
                     if (src == dst) continue;
-                    const float d = mod[src][dst].value * kInvMax;
+                    const float d = mod[src][dst].value * kInvMaxIndex;
                     if (d == 0.0f) continue; // the factor would be exactly 1
                     // Clamped to ±1 so the factor stays within ±1 (Fold and
                     // Filter outputs can exceed 1; header: Output bound).
                     const float in = std::clamp(src < dst ? y[src] : ops[src].y1, -1.0f, 1.0f);
                     factor *= 1.0f - d + d * in;
                 }
-                const float env = op.env.process();
-                const float gain = env * this->level_[dst].value * op.velFactor;
+                const float gain = this->nextGain(dst);
                 y[dst] = gain != 0.0f ? wave(x, op.phase, fb, static_cast<float>(inc)) * factor * gain : 0.0f;
                 x.pmPrev = fb;
-                op.phase += inc;
-                op.phase -= std::floor(op.phase);
+                this->advancePhase(op, inc);
                 break;
             }
             case Kind::Fold:
             {
-                const float fb = mod[dst][dst].value * 0.5f * (op.y1 + op.y2);
-                float u = 0.0f;
-                for (int src = 0; src < dst; ++src)
-                    u += mod[src][dst].value * kInvMax * y[src];
-                for (int src = dst + 1; src < N; ++src)
-                    u += mod[src][dst].value * kInvMax * ops[src].y1;
-                const float env = op.env.process();
-                const float gain = env * this->level_[dst].value * op.velFactor;
+                const float fb = this->selfFeedback(dst);
+                float u = sumAmounts(y, dst);
+                const float gain = this->nextGain(dst);
                 if (gain != 0.0f)
                 {
                     u += wave(x, op.phase, fb, static_cast<float>(inc));
@@ -676,7 +663,7 @@ IDEATH_MATRIX_INLINE void BasicMatrixSynth<N>::renderOperators(float* y)
                     const float v = std::sin(dd * 0.5f * (u + x.foldPrev) + b) * sinc;
                     x.foldPrev = u;
                     // DC blocker (bias offset out; +1e-25 denormal guard).
-                    const float z = v - x.dcIn + dcCoef_ * x.dcOut + 1e-25f;
+                    const float z = v - x.dcIn + dcCoef_ * x.dcOut + kAntiDenormal;
                     x.dcIn = v;
                     x.dcOut = z;
                     y[dst] = z * gain;
@@ -687,19 +674,13 @@ IDEATH_MATRIX_INLINE void BasicMatrixSynth<N>::renderOperators(float* y)
                     y[dst] = 0.0f;
                 }
                 x.pmPrev = fb;
-                op.phase += inc;
-                op.phase -= std::floor(op.phase);
+                this->advancePhase(op, inc);
                 break;
             }
             case Kind::Noise:
             {
-                float dev = 0.0f;
-                for (int src = 0; src < dst; ++src)
-                    dev += mod[src][dst].value * kInvMax * y[src];
-                for (int src = dst + 1; src < N; ++src)
-                    dev += mod[src][dst].value * kInvMax * ops[src].y1;
-                const float env = op.env.process();
-                const float gain = env * this->level_[dst].value * op.velFactor;
+                const float dev = sumAmounts(y, dst);
+                const float gain = this->nextGain(dst);
                 if (gain != 0.0f)
                 {
                     // Constant-variance interpolation (header: Noise): the
@@ -723,24 +704,18 @@ IDEATH_MATRIX_INLINE void BasicMatrixSynth<N>::renderOperators(float* y)
                     x.noiseA = x.noiseB;
                     x.noiseB = randomSign(x.rng);
                 }
-                op.phase += inc * (1.0 + static_cast<double>(dev));
-                op.phase -= std::floor(op.phase);
+                this->advancePhase(op, inc * (1.0 + static_cast<double>(dev)));
                 break;
             }
             case Kind::Filter:
             {
-                float in = 0.0f;
-                for (int src = 0; src < dst; ++src)
-                    in += mod[src][dst].value * kInvMax * y[src];
-                for (int src = dst + 1; src < N; ++src)
-                    in += mod[src][dst].value * kInvMax * ops[src].y1;
+                float in = sumAmounts(y, dst);
                 // Header ("Output bound"): only a Filter output can feed a
                 // Filter more than non-Filter sources can (2 each), so this
                 // clamp engages only in Filter chains / loops and keeps them
                 // finite.
                 in = std::clamp(in, -kFilterInputLimit, kFilterInputLimit);
-                const float env = op.env.process();
-                const float gain = env * this->level_[dst].value * op.velFactor;
+                const float gain = this->nextGain(dst);
                 // At rest with no input it stays exactly silent (the
                 // denormal guard below would otherwise seed ±1e-25).
                 if (gain != 0.0f && (in != 0.0f || x.ic1 != 0.0f || x.ic2 != 0.0f))
@@ -751,8 +726,8 @@ IDEATH_MATRIX_INLINE void BasicMatrixSynth<N>::renderOperators(float* y)
                     const float v3 = in - x.ic2;
                     const float v1 = x.a1 * x.ic1 + x.a2 * v3;
                     const float v2 = x.ic2 + x.a2 * x.ic1 + x.a3 * v3;
-                    x.ic1 = 2.0f * v1 - x.ic1 + 1e-25f;
-                    x.ic2 = 2.0f * v2 - x.ic2 + 1e-25f;
+                    x.ic1 = 2.0f * v1 - x.ic1 + kAntiDenormal;
+                    x.ic2 = 2.0f * v2 - x.ic2 + kAntiDenormal;
                     const float low = v2;
                     const float band = v1;
                     const float high = in - x.k * band - low;

@@ -1,4 +1,5 @@
 #include <ideath/DXFMSynth.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 
 #include <algorithm>
@@ -6,6 +7,8 @@
 #include <cstdint>
 
 namespace ideath {
+
+using detail::kTwoPi;
 
 namespace {
 
@@ -67,8 +70,6 @@ constexpr uint8_t kAlgorithms[32][6] = {
     { 0xc4, 0x04, 0x04, 0x04, 0x04, 0x04 }, // 32
 };
 
-constexpr float kTwoPi = 6.28318530717958647692f;
-
 int carrierCountFor(int algorithm)
 {
     int count = 0;
@@ -104,7 +105,6 @@ void DXFMSynth::reset()
     for (auto& op : ops_)
     {
         op.phase = 0.0f;
-        op.prevOut = 0.0f;
         op.env.reset();
     }
     lfo_.reset();
@@ -330,8 +330,6 @@ float DXFMSynth::process()
         // taken for FB_OUT-only bytes) never touches the feedback buffer.
         if ((flags & (FB_IN | FB_OUT)) == (FB_IN | FB_OUT))
             newFeedback = opOut;
-
-        op.prevOut = opOut;
 
         // --- Write to destination bus ---
         if (addOut)

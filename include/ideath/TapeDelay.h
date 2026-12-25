@@ -152,7 +152,6 @@ private:
         float re = 1.0f;
         float im = 0.0f;
     };
-    static void rotate(Phasor& p, const Phasor& step);
 
     float wowDepthSamples_ = 0.0f;
     Phasor wow_;

@@ -4,6 +4,51 @@
 
 namespace ideath { namespace repl {
 
+namespace {
+
+// VoiceParams' antialias setting: 0 off, 1 Adaa, 2 Adaa2x.
+Antialiasing toAntialiasing(int mode)
+{
+    return mode == 2 ? Antialiasing::Adaa2x : mode == 1 ? Antialiasing::Adaa : Antialiasing::Off;
+}
+
+LFO::Waveform toWaveform(LfoWaveform w)
+{
+    switch (w)
+    {
+        case LfoWaveform::Sine:          return LFO::Waveform::Sine;
+        case LfoWaveform::Triangle:      return LFO::Waveform::Triangle;
+        case LfoWaveform::Square:        return LFO::Waveform::Square;
+        case LfoWaveform::Saw:           return LFO::Waveform::Saw;
+        case LfoWaveform::SampleAndHold: return LFO::Waveform::SampleAndHold;
+    }
+    return LFO::Waveform::Sine;
+}
+
+// True on the sample an effect is switched on.  The caller resets the effect
+// then, so nothing left over from the last time it ran is heard.
+bool switchedOn(bool enabled, bool& wasEnabled)
+{
+    const bool on = enabled && !wasEnabled;
+    wasEnabled = enabled;
+    return on;
+}
+
+// The parameters HallReverb, ShimmerReverb and SpringReverb share.
+template <class Reverb>
+void pushTankReverbParams(Reverb& reverb, const VoiceParams& p)
+{
+    reverb.setSize(p.reverbSize);
+    reverb.setDamp(p.reverbDamp);
+    reverb.setPreDelay(p.reverbPreDelay);
+    reverb.setModDepth(p.reverbModDepth);
+    reverb.setModRate(p.reverbModRate);
+    reverb.setMix(p.reverbMix);
+    reverb.setFreeze(p.reverbFreeze);
+}
+
+} // namespace
+
 void AudioEngine::prepare(float sampleRate)
 {
     sampleRate_ = sampleRate;
@@ -258,7 +303,6 @@ void AudioEngine::applyPendingState(SharedState& shared)
 
     if (shared.stopRequested.load(std::memory_order_acquire))
     {
-        stopped_ = true;
         releaseVoices();
         gainSmoother_.setTarget(0.0f);
         shared.stopRequested.store(false, std::memory_order_release);
@@ -269,35 +313,10 @@ void AudioEngine::applyPendingState(SharedState& shared)
     if (noteOn != lastNoteOn_)
     {
         lastNoteOn_ = noteOn;
-        stopped_ = false;
-        baseFreq_ = params_.frequency;
-        porta_.setTarget(baseFreq_);
         // Set gain immediately — envelope handles amplitude shaping.
         // Ramping gain per-note caused clicks from 0→1 transients.
         gainSmoother_.setValue(1.0f);
 
-        if (params_.envelopeEnabled)
-        {
-            env_.setAttack(params_.attack);
-            env_.setDecay(params_.decay);
-            env_.setSustain(params_.sustain);
-            env_.setRelease(params_.release);
-            env_.noteOn();
-        }
-
-        // Pitch envelope
-        if (params_.pitchEnvEnabled)
-        {
-            pitchEnv_.setDecay(params_.pitchEnvDecay);
-            pitchEnv_.trigger(1.0f);
-        }
-
-        // Function generator: one-shot mode fires on note-on.  Cycle mode
-        // is free-running (started in applyPendingState), so ignore noteOn.
-        if (params_.fgTarget != FgTarget::Off && !params_.fgCycle)
-            fg_.trigger();
-
-        // FM synth note on
         if (params_.source == SourceType::FM)
         {
             fm_.setAlgorithm(params_.fmAlgorithm);
@@ -307,42 +326,8 @@ void AudioEngine::applyPendingState(SharedState& shared)
                 fm_.setLevel(i, params_.fmLevels[i]);
                 fm_.setFeedback(i, params_.fmFeedback[i]);
             }
-            fm_.noteOn(baseFreq_);
         }
-
-        // DXFMSynth note on — per-op ratio/level/feedback are already
-        // pushed in applyPendingState above; here we just trigger the env.
-        if (params_.source == SourceType::DXFM)
-            dxfm_.noteOn(baseFreq_);
-
-        // MatrixFM: pitch is pushed every sample in process() (portamento,
-        // LFO / FG pitch, pitch envelope), and the note starts there too,
-        // after the new note's frequency (see the source switch).
-        if (params_.source == SourceType::MatrixFM)
-            mfmPendingVelocity_ = 1.0f;
-
-        // Karplus-Strong: re-pluck on note-on. Pitch/decay/damping/exciter
-        // are also applied per-sample inside process() (for modulation), but
-        // pluck() takes the exciter level and sizes its DC correction to the
-        // line as they stand, so the new note's values go in first.
-        if (params_.source == SourceType::KarplusStrong)
-            pluckKarplus(baseFreq_);
-
-        // Modal resonator: strike on every note-on so each note rings the
-        // bell.  Per-note params are pushed into the modal source from the
-        // audio loop below.
-        if (params_.source == SourceType::Modal)
-            modal_.strike(1.0f);
-
-        // BowedString: engage the bow on note-on at the configured velocity.
-        // The note-off handler will release it.
-        if (params_.source == SourceType::Bowed)
-            bowed_.setBowVelocity(params_.bowedVelocity);
-
-        // LowPassGateVoice: fire the vactrol envelope on every note-on.
-        // No note-off — the LPG decay IS the gate.
-        if (params_.source == SourceType::Ping)
-            ping_.ping(1.0f);
+        triggerNote(params_.frequency, 1.0f);
     }
 
     int noteOff = shared.noteOffCounter.load(std::memory_order_acquire);
@@ -367,47 +352,8 @@ void AudioEngine::applyPendingState(SharedState& shared)
             seqGateOpen_ = false;
 
             // Trigger first step immediately
-            float freq = seq_.frequencies[0];
-            if (freq > 0.0f)
-            {
-                params_.frequency = freq;
-                stopped_ = false;
-                baseFreq_ = freq;
-                porta_.setTarget(freq);
-                seqVelocity_ = seq_.velocities[0] > 0.0f ? seq_.velocities[0] : 1.0f;
-                gainSmoother_.setValue(seqVelocity_);
-
-                if (params_.envelopeEnabled)
-                {
-                    env_.setAttack(params_.attack);
-                    env_.setDecay(params_.decay);
-                    env_.setSustain(params_.sustain);
-                    env_.setRelease(params_.release);
-                    env_.noteOn();
-                }
-                if (params_.pitchEnvEnabled)
-                {
-                    pitchEnv_.setDecay(params_.pitchEnvDecay);
-                    pitchEnv_.trigger(1.0f);
-                }
-                if (params_.fgTarget != FgTarget::Off && !params_.fgCycle)
-                    fg_.trigger();
-                if (params_.source == SourceType::FM)
-                    fm_.noteOn(freq);
-                if (params_.source == SourceType::DXFM)
-                    dxfm_.noteOn(freq, seqVelocity_);
-                if (params_.source == SourceType::MatrixFM)
-                    mfmPendingVelocity_ = seqVelocity_;
-                if (params_.source == SourceType::KarplusStrong)
-                    pluckKarplus(freq);
-                if (params_.source == SourceType::Modal)
-                    modal_.strike(seqVelocity_);
-                if (params_.source == SourceType::Bowed)
-                    bowed_.setBowVelocity(params_.bowedVelocity);
-                if (params_.source == SourceType::Ping)
-                    ping_.ping(seqVelocity_);
-                seqGateOpen_ = true;
-            }
+            if (seq_.frequencies[0] > 0.0f)
+                triggerStep(true);
         }
         else
         {
@@ -436,14 +382,97 @@ void AudioEngine::releaseVoices()
         bowed_.setBowVelocity(0.0f);
 }
 
-void AudioEngine::pluckKarplus(float freq)
+void AudioEngine::pushKarplusParams(float freq)
 {
     karplus_.setFrequency(freq);
     karplus_.setDecay(params_.ksDecay);
     karplus_.setDamping(params_.ksDamping);
     karplus_.setExciter(params_.ksExciter);
     karplus_.setExciterTone(params_.ksTone);
-    karplus_.pluck();
+}
+
+// Every note start (key, sequencer step) goes through here.  The caller has
+// already set the gain, which depends on what started the note.
+void AudioEngine::triggerNote(float freq, float velocity)
+{
+    porta_.setTarget(freq);
+
+    if (params_.envelopeEnabled)
+    {
+        env_.setAttack(params_.attack);
+        env_.setDecay(params_.decay);
+        env_.setSustain(params_.sustain);
+        env_.setRelease(params_.release);
+        env_.noteOn();
+    }
+
+    if (params_.pitchEnvEnabled)
+    {
+        pitchEnv_.setDecay(params_.pitchEnvDecay);
+        pitchEnv_.trigger(1.0f);
+    }
+
+    // Function generator: one-shot mode fires on note-on.  Cycle mode is
+    // free-running (started in applyPendingState), so ignore the note.
+    if (params_.fgTarget != FgTarget::Off && !params_.fgCycle)
+        fg_.trigger();
+
+    switch (params_.source)
+    {
+        case SourceType::FM:
+            fm_.noteOn(freq);
+            break;
+
+        case SourceType::DXFM:
+            // Per-op ratio / level / feedback are already pushed in
+            // applyPendingState; here we just trigger the envelopes.
+            dxfm_.noteOn(freq, velocity);
+            break;
+
+        case SourceType::MatrixFM:
+            // Pitch is pushed every sample in processSource() (portamento,
+            // LFO / FG pitch, pitch envelope), and the note starts there
+            // too, after the new note's frequency.
+            mfmPendingVelocity_ = velocity;
+            break;
+
+        case SourceType::KarplusStrong:
+            // The settings are also applied per sample (for modulation), but
+            // pluck() takes the exciter level and sizes its DC correction to
+            // the line as they stand, so the new note's values go in first.
+            pushKarplusParams(freq);
+            karplus_.pluck();
+            break;
+
+        case SourceType::Modal:
+            modal_.strike(velocity);
+            break;
+
+        case SourceType::Bowed:
+            // Engage the bow; releaseVoices() lifts it.
+            bowed_.setBowVelocity(params_.bowedVelocity);
+            break;
+
+        case SourceType::Ping:
+            // No note-off — the LPG decay IS the gate.
+            ping_.ping(velocity);
+            break;
+
+        default:
+            break;
+    }
+}
+
+void AudioEngine::triggerStep(bool jumpToGain)
+{
+    params_.frequency = seq_.frequencies[seqStep_];
+    const float velocity = seq_.velocities[seqStep_] > 0.0f ? seq_.velocities[seqStep_] : 1.0f;
+    if (jumpToGain)
+        gainSmoother_.setValue(velocity);
+    else
+        gainSmoother_.setTarget(velocity);
+    triggerNote(params_.frequency, velocity);
+    seqGateOpen_ = true;
 }
 
 void AudioEngine::advanceSequencer()
@@ -470,51 +499,11 @@ void AudioEngine::advanceSequencer()
     seqSampleCounter_ = 0;
     seqStep_ = (seqStep_ + 1) % seq_.numSteps;
 
-    float freq = seq_.frequencies[seqStep_];
-    if (freq > 0.0f)
+    if (seq_.frequencies[seqStep_] > 0.0f)
     {
-        params_.frequency = freq;
-        stopped_ = false;
-        baseFreq_ = freq;
-        porta_.setTarget(freq);
-        seqVelocity_ = seq_.velocities[seqStep_] > 0.0f ? seq_.velocities[seqStep_] : 1.0f;
         // With envelope: set gain immediately (ADSR retrigger fade handles
         // the transition). Without envelope: ramp to avoid gain-step clicks.
-        if (params_.envelopeEnabled)
-            gainSmoother_.setValue(seqVelocity_);
-        else
-            gainSmoother_.setTarget(seqVelocity_);
-
-        if (params_.envelopeEnabled)
-        {
-            env_.setAttack(params_.attack);
-            env_.setDecay(params_.decay);
-            env_.setSustain(params_.sustain);
-            env_.setRelease(params_.release);
-            env_.noteOn();
-        }
-        if (params_.pitchEnvEnabled)
-        {
-            pitchEnv_.setDecay(params_.pitchEnvDecay);
-            pitchEnv_.trigger(1.0f);
-        }
-        if (params_.fgTarget != FgTarget::Off && !params_.fgCycle)
-            fg_.trigger();
-        if (params_.source == SourceType::FM)
-            fm_.noteOn(freq);
-        if (params_.source == SourceType::DXFM)
-            dxfm_.noteOn(freq, seqVelocity_);
-        if (params_.source == SourceType::MatrixFM)
-            mfmPendingVelocity_ = seqVelocity_;
-        if (params_.source == SourceType::KarplusStrong)
-            pluckKarplus(freq);
-        if (params_.source == SourceType::Modal)
-            modal_.strike(seqVelocity_);
-        if (params_.source == SourceType::Bowed)
-            bowed_.setBowVelocity(params_.bowedVelocity);
-        if (params_.source == SourceType::Ping)
-            ping_.ping(seqVelocity_);
-        seqGateOpen_ = true;
+        triggerStep(params_.envelopeEnabled);
     }
     else
     {
@@ -601,32 +590,8 @@ float AudioEngine::processTableSource(float freq)
     return tableBlep_.process(readTable(tablePhase_ + offset, readIncF));
 }
 
-std::pair<float, float> AudioEngine::process()
+float AudioEngine::modulatedPitch(Modulation& mod)
 {
-    advanceSequencer();
-
-    float gain = gainSmoother_.process();
-
-    if (gain < 0.0001f && params_.source == SourceType::None)
-    {
-        // Fully faded out, safe to reset
-    if (!delayCleared_)
-    {
-        delay_.reset();
-        tapeDelay_.reset();
-        comb_.reset();
-        lfo_.reset();
-        fg_.reset();
-        granular_.reset();
-        chorus_.reset();
-        phaser_.reset();
-        delayCleared_ = true;
-        }
-        bank_.advance(); // the swap crossfade runs on whatever is playing
-        return { 0.0f, 0.0f };
-    }
-    delayCleared_ = false;
-
     // --- Portamento ---
     // Minimum 3ms glide for sequencer retriggers to avoid clicks
     // from abrupt frequency changes through resonant filters.
@@ -645,77 +610,58 @@ std::pair<float, float> AudioEngine::process()
     }
 
     // --- LFO modulation ---
-    float lfoVal = 0.0f;
     if (params_.lfoTarget != LfoTarget::Off)
     {
         lfo_.setRate(params_.lfoRate);
-
-        switch (params_.lfoWaveform)
-        {
-            case LfoWaveform::Sine:          lfo_.setWaveform(LFO::Waveform::Sine); break;
-            case LfoWaveform::Triangle:      lfo_.setWaveform(LFO::Waveform::Triangle); break;
-            case LfoWaveform::Square:        lfo_.setWaveform(LFO::Waveform::Square); break;
-            case LfoWaveform::Saw:           lfo_.setWaveform(LFO::Waveform::Saw); break;
-            case LfoWaveform::SampleAndHold: lfo_.setWaveform(LFO::Waveform::SampleAndHold); break;
-        }
-
+        lfo_.setWaveform(toWaveform(params_.lfoWaveform));
         lfo_.setPolarity(LFO::Polarity::Bipolar);
-        lfoVal = lfo_.process();
+        mod.lfo = lfo_.process();
 
         if (params_.lfoTarget == LfoTarget::Pitch)
-            freq *= std::pow(2.0f, lfoVal * params_.lfoDepth / 1200.0f); // depth in cents
+            freq *= std::pow(2.0f, mod.lfo * params_.lfoDepth / 1200.0f); // depth in cents
     }
 
     // --- Function generator modulation (West Coast Contour) ---
     // FG output is unipolar [0, 1]; depth in cents for pitch/filter targets.
-    float fgVal = 0.0f;
     if (params_.fgTarget != FgTarget::Off)
     {
-        fgVal = fg_.process();
+        mod.fg = fg_.process();
         if (params_.fgTarget == FgTarget::Pitch)
-            freq *= std::pow(2.0f, fgVal * params_.fgDepth / 1200.0f);
+            freq *= std::pow(2.0f, mod.fg * params_.fgDepth / 1200.0f);
     }
 
-    // --- Source ---
-    float sample = 0.0f;
+    return freq;
+}
 
+float AudioEngine::processSource(float freq)
+{
     switch (params_.source)
     {
         case SourceType::Oscillator:
             osc_.setFrequency(freq);
-            sample = osc_.process(params_.oscWaveform == OscWaveform::Saw ? 1.0f : 0.0f);
-            break;
+            return osc_.process(params_.oscWaveform == OscWaveform::Saw ? 1.0f : 0.0f);
 
         case SourceType::Wavetable:
             wt_.setFrequency(freq);
-            sample = wt_.process();
-            break;
+            return wt_.process();
 
         case SourceType::Noise:
-            sample = noise_.process();
-            break;
+            return noise_.process();
 
         case SourceType::FM:
-            sample = fm_.process();
-            break;
+            return fm_.process();
 
         case SourceType::Unison:
             unison_.setFrequency(freq);
             unison_.setVoiceCount(params_.unisonVoices);
             unison_.setDetune(params_.unisonDetune);
-            sample = unison_.process(params_.oscWaveform == OscWaveform::Saw ? 1.0f : 0.0f);
-            break;
+            return unison_.process(params_.oscWaveform == OscWaveform::Saw ? 1.0f : 0.0f);
 
         case SourceType::KarplusStrong:
             // Setters are modulation-safe and cheap; sync them every sample
             // so LFO / FG / pitch-env modulations on `freq` track in tune.
-            karplus_.setFrequency(freq);
-            karplus_.setDecay(params_.ksDecay);
-            karplus_.setDamping(params_.ksDamping);
-            karplus_.setExciter(params_.ksExciter);
-            karplus_.setExciterTone(params_.ksTone);
-            sample = karplus_.process();
-            break;
+            pushKarplusParams(freq);
+            return karplus_.process();
 
         case SourceType::Modal:
             // setFundamental recomputes every partial's BP coefficient, so
@@ -725,53 +671,46 @@ std::pair<float, float> AudioEngine::process()
             // the bell sequence demands.  Count / decay / inharmonicity are
             // applied at block boundary (applyPendingState) instead.
             modal_.setFundamental(freq);
-            sample = modal_.process();
-            break;
+            return modal_.process();
 
         case SourceType::Harmonic:
             // setFrequency short-circuits when the value hasn't moved, so
             // per-sample calls under modulation are cheap.  Bands / count
             // are block-rate (applyPendingState).
             harmonic_.setFrequency(freq);
-            sample = harmonic_.process();
-            break;
+            return harmonic_.process();
 
         case SourceType::Bowed:
             // setFrequency short-circuits on no-op; a real pitch change
             // recomputes both segment lengths, the nut fraction and the
             // bridge gain.  Pressure / position / damping are block-rate.
             bowed_.setFrequency(freq);
-            sample = bowed_.process();
-            break;
+            return bowed_.process();
 
         case SourceType::Ping:
             // Carrier-frequency setter is cheap (Oscillator); LPG runs
             // the envelope and filter coefficient recompute.  Block-rate
             // tone / damping / brightness applied in applyPendingState.
             ping_.setFrequency(freq);
-            sample = ping_.process();
-            break;
+            return ping_.process();
 
         case SourceType::HarmonicWt:
             harmwt_.setFrequency(freq);
-            sample = harmwt_.process();
-            break;
+            return harmwt_.process();
 
         case SourceType::MultiShape:
         case SourceType::Bank:
             // Both table sources are read statelessly (readAt) on the
             // engine's own phases, so phase modulation and hard sync work
             // the same on either.  Shape / frame position are block-rate.
-            sample = processTableSource(freq);
-            break;
+            return processTableSource(freq);
 
         case SourceType::DXFM:
             // Pitch is set only by noteOn (note / sequencer step):
             // portamento, LFO / FG pitch and the pitch envelope do not reach
             // DXFMSynth.  Per-op ratios / levels / feedback are block-rate
             // (applyPendingState above).
-            sample = dxfm_.process();
-            break;
+            return dxfm_.process();
 
         case SourceType::MatrixFM:
             // Base frequency every sample: portamento, LFO / FG pitch and the
@@ -787,16 +726,16 @@ std::pair<float, float> AudioEngine::process()
                 mfm_.noteOn(mfmPendingVelocity_);
                 mfmPendingVelocity_ = -1.0f;
             }
-            sample = mfm_.process();
-            break;
+            return mfm_.process();
 
         case SourceType::None:
             break;
     }
-    // After this sample's bank reads (WavetableBank::advance contract); the
-    // swap crossfade runs whatever source is playing.
-    bank_.advance();
+    return 0.0f;
+}
 
+float AudioEngine::processFilters(float sample, const Modulation& mod)
+{
     // --- Filter (SVFilter — modulation-safe) ---
     // Filter runs before the envelope (standard subtractive: VCO → VCF → VCA).
     // This ensures the ADSR retrigger fade masks any filter state transients.
@@ -806,11 +745,11 @@ std::pair<float, float> AudioEngine::process()
 
         // LFO → filter modulation
         if (params_.lfoTarget == LfoTarget::Filter)
-            filterFreq *= std::pow(2.0f, lfoVal * params_.lfoDepth / 1200.0f);
+            filterFreq *= std::pow(2.0f, mod.lfo * params_.lfoDepth / 1200.0f);
 
         // Function generator → filter modulation
         if (params_.fgTarget == FgTarget::Filter)
-            filterFreq *= std::pow(2.0f, fgVal * params_.fgDepth / 1200.0f);
+            filterFreq *= std::pow(2.0f, mod.fg * params_.fgDepth / 1200.0f);
 
         filter_.setCutoff(filterFreq);
         // Map Biquad Q range to SVFilter resonance (0–0.9).
@@ -832,37 +771,23 @@ std::pair<float, float> AudioEngine::process()
     // --- FormantFilter (vowel morph + shift) ---
     // Beside the filter, before the envelope, for the same reason: the ADSR
     // retrigger fade masks the band-pass state transients.
-    if (params_.formantEnabled && !formantWasEnabled_)
-        formant_.reset(); // no ringing left over from the last time it ran
-    formantWasEnabled_ = params_.formantEnabled;
+    if (switchedOn(params_.formantEnabled, formantWasEnabled_))
+        formant_.reset();
     if (params_.formantEnabled)
     {
-        if (params_.formantMorph != formantMorph_)
-        {
-            formant_.setMorph(params_.formantMorph);
-            formantMorph_ = params_.formantMorph;
-        }
-        if (params_.formantShift != formantShift_)
-        {
-            formant_.setShift(params_.formantShift);
-            formantShift_ = params_.formantShift;
-        }
-        if (params_.formantResonance != formantResonance_)
-        {
-            formant_.setResonance(params_.formantResonance);
-            formantResonance_ = params_.formantResonance;
-        }
+        // Unchanged values return early.
+        formant_.setMorph(params_.formantMorph);
+        formant_.setShift(params_.formantShift);
+        formant_.setResonance(params_.formantResonance);
         formant_.setMix(params_.formantMix);
         sample = formant_.process(sample);
     }
 
-    // --- Envelope (VCA — after filter so retrigger fade masks filter transients) ---
-    if (params_.envelopeEnabled)
-    {
-        float envVal = env_.process();
-        sample *= envVal;
-    }
+    return sample;
+}
 
+float AudioEngine::processDynamics(float sample)
+{
     // --- Compressor ---
     if (params_.compEnabled)
     {
@@ -875,11 +800,8 @@ std::pair<float, float> AudioEngine::process()
     }
 
     // --- MultibandDynamics (upward + downward, 3 bands) ---
-    // Re-enabling starts from a clean detector (no boost or reduction
-    // carried over from the last time it ran).
-    if (params_.mbdEnabled && !mbdWasEnabled_)
+    if (switchedOn(params_.mbdEnabled, mbdWasEnabled_))
         mbd_.reset();
-    mbdWasEnabled_ = params_.mbdEnabled;
     if (params_.mbdEnabled)
     {
         // The setters with transcendental work (crossover tan, time
@@ -912,16 +834,14 @@ std::pair<float, float> AudioEngine::process()
         sample = crush_.process(sample);
     }
 
-    // --- Saturation ---
-    // Re-enabling an anti-aliased stage starts from clean state (no ADAA
-    // step from the input it last saw, no stale halfband history).
-    if (params_.satEnabled && !satWasEnabled_)
-        satAa_.reset();
-    satWasEnabled_ = params_.satEnabled;
-    if (params_.foldEnabled && !foldWasEnabled_)
-        wavefolder_.reset();
-    foldWasEnabled_ = params_.foldEnabled;
+    return sample;
+}
 
+float AudioEngine::processDrive(float sample)
+{
+    // --- Saturation ---
+    if (switchedOn(params_.satEnabled, satWasEnabled_))
+        satAa_.reset();
     if (params_.satEnabled)
     {
         if (params_.satAntialias == 0)
@@ -931,19 +851,18 @@ std::pair<float, float> AudioEngine::process()
         }
         else
         {
-            satAa_.setAntialiasing(params_.satAntialias == 2 ? Antialiasing::Adaa2x
-                                                              : Antialiasing::Adaa);
+            satAa_.setAntialiasing(toAntialiasing(params_.satAntialias));
             satAa_.setDrive(params_.satDrive);
             sample = satAa_.process(sample);
         }
     }
 
     // --- Wavefolder ---
+    if (switchedOn(params_.foldEnabled, foldWasEnabled_))
+        wavefolder_.reset();
     if (params_.foldEnabled)
     {
-        wavefolder_.setAntialiasing(params_.foldAntialias == 2   ? Antialiasing::Adaa2x
-                                    : params_.foldAntialias == 1 ? Antialiasing::Adaa
-                                                                 : Antialiasing::Off);
+        wavefolder_.setAntialiasing(toAntialiasing(params_.foldAntialias));
         wavefolder_.setDrive(params_.foldDrive);
         wavefolder_.setMix(params_.foldMix);
         sample = wavefolder_.process(sample);
@@ -953,8 +872,7 @@ std::pair<float, float> AudioEngine::process()
     // The bias goes in before the mode change and the reset on enable: both
     // decide from the bias in force whether a HardClip runs its DC blocker,
     // so a hard clip at bias 0 is the bare clamp whatever came before.
-    const bool shapeEnabling = params_.shapeEnabled && !shapeWasEnabled_;
-    shapeWasEnabled_ = params_.shapeEnabled;
+    const bool shapeEnabling = switchedOn(params_.shapeEnabled, shapeWasEnabled_);
     if (params_.shapeEnabled)
     {
         waveshaper_.setDrive(params_.shapeDrive);
@@ -962,26 +880,21 @@ std::pair<float, float> AudioEngine::process()
         waveshaper_.setDeadZone(params_.shapeDeadZone);
         waveshaper_.setMode(params_.shapeMode == 1 ? Waveshaper::Mode::Asymmetric
                                                    : Waveshaper::Mode::HardClip);
-        waveshaper_.setAntialiasing(params_.shapeAntialias == 2   ? Antialiasing::Adaa2x
-                                    : params_.shapeAntialias == 1 ? Antialiasing::Adaa
-                                                                  : Antialiasing::Off);
+        waveshaper_.setAntialiasing(toAntialiasing(params_.shapeAntialias));
         if (shapeEnabling)
             waveshaper_.reset();
         sample = waveshaper_.process(sample);
     }
 
     // --- Distortion (overdrive / fuzz) ---
-    if (params_.distEnabled && !distWasEnabled_)
+    if (switchedOn(params_.distEnabled, distWasEnabled_))
         distortion_.reset();
-    distWasEnabled_ = params_.distEnabled;
     if (params_.distEnabled)
     {
         // Every setter with transcendental work (drive, bias, tight, tone,
         // recovery, level) returns early on an unchanged value.
         distortion_.setMode(params_.distMode == 1 ? Distortion::Mode::Fuzz : Distortion::Mode::Overdrive);
-        distortion_.setAntialiasing(params_.distAntialias == 2   ? Antialiasing::Adaa2x
-                                    : params_.distAntialias == 1 ? Antialiasing::Adaa
-                                                                 : Antialiasing::Off);
+        distortion_.setAntialiasing(toAntialiasing(params_.distAntialias));
         distortion_.setDrive(params_.distDrive);
         distortion_.setBias(params_.distBias);
         distortion_.setTight(params_.distTightHz, params_.distTightDb);
@@ -995,10 +908,13 @@ std::pair<float, float> AudioEngine::process()
         sample = distortion_.process(sample);
     }
 
-    // --- Crossover (band solo) ---
-    if (params_.xoverEnabled && !xoverWasEnabled_)
+    return sample;
+}
+
+float AudioEngine::processCrossover(float sample)
+{
+    if (switchedOn(params_.xoverEnabled, xoverWasEnabled_))
         crossover_.reset();
-    xoverWasEnabled_ = params_.xoverEnabled;
     if (params_.xoverEnabled)
     {
         crossover_.setBandCount(params_.xoverBands);
@@ -1012,7 +928,11 @@ std::pair<float, float> AudioEngine::process()
             default: sample = b.low + b.mid + b.high; break;
         }
     }
+    return sample;
+}
 
+float AudioEngine::processModulationEffects(float sample)
+{
     // --- Chorus (multi-voice detune) ---
     // Positioned before delay-based effects so the chorus width is preserved
     // as the delay/reverb tail spreads it out spatially.
@@ -1041,6 +961,11 @@ std::pair<float, float> AudioEngine::process()
         sample = phaser_.process(sample);
     }
 
+    return sample;
+}
+
+void AudioEngine::processDelays(float& sample, float& side)
+{
     // --- Delay ---
     if (params_.delayEnabled)
     {
@@ -1049,12 +974,6 @@ std::pair<float, float> AudioEngine::process()
         delay_.setMix(0.5f);
         sample = delay_.process(sample);
     }
-
-    // Stereo is carried as mid (`sample`, which every mono effect keeps
-    // processing) plus `side`, created by a stereo TapeDelay and passed
-    // through to the stereo reverb / output.  With the delay in mono the
-    // side stays 0 and L = R = the former mono output.
-    float side = 0.0f;
 
     // --- TapeDelay ---
     if (params_.tapeDelayEnabled)
@@ -1139,93 +1058,129 @@ std::pair<float, float> AudioEngine::process()
         sample = sample * (1.0f - params_.granularMix) + wet * params_.granularMix;
         side *= 1.0f - params_.granularMix;
     }
+}
 
-    // --- Reverb (stereo out; the dry side passes at the dry gain) ---
-    float left = sample + side;
-    float right = sample - side;
-    if (params_.reverbType != ReverbType::Off)
+// Stereo out; the dry side passes at the dry gain.
+std::pair<float, float> AudioEngine::processReverb(float sample, float side)
+{
+    std::pair<float, float> out;
+    switch (params_.reverbType)
     {
-        std::pair<float, float> out{ sample, sample };
-        switch (params_.reverbType)
-        {
-            case ReverbType::Room:
+        case ReverbType::Off:
+            return { sample + side, sample - side };
+
+        case ReverbType::Room:
+            reverb_.setSize(params_.reverbSize);
+            reverb_.setDamp(params_.reverbDamp);
+            reverb_.setMix(params_.reverbMix);
+            reverb_.setFreeze(params_.reverbFreeze);
+            out = reverb_.process(sample);
+            break;
+
+        case ReverbType::Hall:
+            pushTankReverbParams(hallReverb_, params_);
+            out = hallReverb_.process(sample);
+            break;
+
+        case ReverbType::Shimmer:
+            pushTankReverbParams(shimmerReverb_, params_);
+            shimmerReverb_.setShimmer(params_.reverbShimmer);
+            shimmerReverb_.setMode(params_.reverbShimmerMode == ShimmerMode::Input
+                                       ? ShimmerReverb::Mode::Input
+                                       : ShimmerReverb::Mode::Feedback);
+            for (int v = 0; v < 2; ++v)
             {
-                reverb_.setSize(params_.reverbSize);
-                reverb_.setDamp(params_.reverbDamp);
-                reverb_.setMix(params_.reverbMix);
-                reverb_.setFreeze(params_.reverbFreeze);
-                out = reverb_.process(sample);
-                break;
+                shimmerReverb_.setVoicePitch(v, params_.reverbVoicePitch[v]);
+                shimmerReverb_.setVoiceLevel(v, params_.reverbVoiceLevel[v]);
             }
-            case ReverbType::Hall:
-            {
-                hallReverb_.setSize(params_.reverbSize);
-                hallReverb_.setDamp(params_.reverbDamp);
-                hallReverb_.setPreDelay(params_.reverbPreDelay);
-                hallReverb_.setModDepth(params_.reverbModDepth);
-                hallReverb_.setModRate(params_.reverbModRate);
-                hallReverb_.setMix(params_.reverbMix);
-                hallReverb_.setFreeze(params_.reverbFreeze);
-                out = hallReverb_.process(sample);
-                break;
-            }
-            case ReverbType::Shimmer:
-            {
-                shimmerReverb_.setSize(params_.reverbSize);
-                shimmerReverb_.setDamp(params_.reverbDamp);
-                shimmerReverb_.setShimmer(params_.reverbShimmer);
-                shimmerReverb_.setPreDelay(params_.reverbPreDelay);
-                shimmerReverb_.setModDepth(params_.reverbModDepth);
-                shimmerReverb_.setModRate(params_.reverbModRate);
-                shimmerReverb_.setMode(params_.reverbShimmerMode == ShimmerMode::Input
-                                           ? ShimmerReverb::Mode::Input
-                                           : ShimmerReverb::Mode::Feedback);
-                for (int v = 0; v < 2; ++v)
-                {
-                    shimmerReverb_.setVoicePitch(v, params_.reverbVoicePitch[v]);
-                    shimmerReverb_.setVoiceLevel(v, params_.reverbVoiceLevel[v]);
-                }
-                shimmerReverb_.setMix(params_.reverbMix);
-                shimmerReverb_.setFreeze(params_.reverbFreeze);
-                out = shimmerReverb_.process(sample);
-                break;
-            }
-            case ReverbType::Spring:
-            {
-                springReverb_.setSize(params_.reverbSize);
-                springReverb_.setDamp(params_.reverbDamp);
-                springReverb_.setPreDelay(params_.reverbPreDelay);
-                springReverb_.setModDepth(params_.reverbModDepth);
-                springReverb_.setModRate(params_.reverbModRate);
-                springReverb_.setMix(params_.reverbMix);
-                springReverb_.setFreeze(params_.reverbFreeze);
-                out = springReverb_.process(sample);
-                break;
-            }
-            default: break;
-        }
-        // The reverbs clamp their mix; the dry side must use the same value.
-        const float drySide = side * (1.0f - std::clamp(params_.reverbMix, 0.0f, 1.0f));
-        left = out.first + drySide;
-        right = out.second - drySide;
+            out = shimmerReverb_.process(sample);
+            break;
+
+        case ReverbType::Spring:
+            pushTankReverbParams(springReverb_, params_);
+            out = springReverb_.process(sample);
+            break;
     }
+
+    // The reverbs clamp their mix; the dry side must use the same value.
+    const float drySide = side * (1.0f - std::clamp(params_.reverbMix, 0.0f, 1.0f));
+    return { out.first + drySide, out.second - drySide };
+}
+
+void AudioEngine::resetIdleEffects()
+{
+    delay_.reset();
+    tapeDelay_.reset();
+    comb_.reset();
+    lfo_.reset();
+    fg_.reset();
+    granular_.reset();
+    chorus_.reset();
+    phaser_.reset();
+}
+
+std::pair<float, float> AudioEngine::process()
+{
+    advanceSequencer();
+
+    float gain = gainSmoother_.process();
+
+    if (gain < 0.0001f && params_.source == SourceType::None)
+    {
+        // Fully faded out, safe to reset
+        if (!delayCleared_)
+        {
+            resetIdleEffects();
+            delayCleared_ = true;
+        }
+        bank_.advance(); // the swap crossfade runs on whatever is playing
+        return { 0.0f, 0.0f };
+    }
+    delayCleared_ = false;
+
+    Modulation mod;
+    const float freq = modulatedPitch(mod);
+    float sample = processSource(freq);
+    // After this sample's bank reads (WavetableBank::advance contract); the
+    // swap crossfade runs whatever source is playing.
+    bank_.advance();
+
+    sample = processFilters(sample, mod);
+
+    // Envelope (VCA) after the filters, so the retrigger fade masks their
+    // state transients.
+    if (params_.envelopeEnabled)
+        sample *= env_.process();
+
+    sample = processDynamics(sample);
+    sample = processDrive(sample);
+    sample = processCrossover(sample);
+    sample = processModulationEffects(sample);
+
+    // Stereo is carried as mid (`sample`, which every mono effect keeps
+    // processing) plus `side`, created by a stereo TapeDelay and passed
+    // through to the stereo reverb / output.  With the delay in mono the
+    // side stays 0 and L = R = the former mono output.
+    float side = 0.0f;
+    processDelays(sample, side);
+    const auto out = processReverb(sample, side);
 
     // --- LFO → Volume ---
     float level = 1.0f;
     if (params_.lfoTarget == LfoTarget::Volume)
-        level *= 1.0f + lfoVal * params_.lfoDepth * 0.01f;
+        level *= 1.0f + mod.lfo * params_.lfoDepth * 0.01f;
 
     // --- Function generator → Volume ---
     if (params_.fgTarget == FgTarget::Volume)
-        level *= 1.0f + fgVal * params_.fgDepth * 0.01f;
+        level *= 1.0f + mod.fg * params_.fgDepth * 0.01f;
 
     // --- Master volume with gain smoothing ---
     level *= params_.volume * gain;
 
     // --- Soft clip: avoid hard discontinuity from resonant filter peaks ---
     // PeakLimiter on master handles final brickwall.
-    return { Saturation::tanhDrive(left * level, 1.0f),
-             Saturation::tanhDrive(right * level, 1.0f) };
+    return { Saturation::tanhDrive(out.first * level, 1.0f),
+             Saturation::tanhDrive(out.second * level, 1.0f) };
 }
 
 }} // namespace ideath::repl

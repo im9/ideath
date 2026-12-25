@@ -1,11 +1,12 @@
 #include <ideath/CombFilter.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
 
-static constexpr float kAntiDenormal = 1e-25f;
+using detail::kAntiDenormal;
 
 void CombFilter::prepare(float sampleRate, float maxDelaySec)
 {

@@ -1,18 +1,14 @@
 #include <ideath/Chorus.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
 namespace ideath {
 
-// Denormal DC injection for the linear feedback state (same value used
-// across the library, see CLAUDE.md).
-static constexpr float kAntiDenormal = 1e-25f;
-static constexpr float kTwoPi        = 6.28318530717958647692f;
+using detail::kAntiDenormal;
+using detail::kPi;
+using detail::kTwoPi;
 
 // Fixed chorus base delay in seconds.  Sits in ambient-chorus territory
 // (10–15 ms per CLAUDE.md § design notes).  Depth adds ± up to 15 ms;
@@ -38,6 +34,7 @@ void Chorus::prepare(float sampleRate)
     // in case setters were called before prepare() with a different sr.
     setRate(rateHz_);
     setDepth(depthMs_);
+    updatePan();
 
     reset();
 }
@@ -51,7 +48,25 @@ void Chorus::reset()
 
 void Chorus::setVoiceCount(int n)
 {
-    voiceCount_ = std::clamp(n, 1, kMaxVoices);
+    const int count = std::clamp(n, 1, kMaxVoices);
+    if (count == voiceCount_)
+        return;
+    voiceCount_ = count;
+    updatePan();
+}
+
+void Chorus::updatePan()
+{
+    // Voice i pans to t = i/(N−1) ∈ [0, 1]; the equal-power law
+    // gainL = cos(π/2 · t), gainR = sin(π/2 · t) keeps the mono sum
+    // energy-constant regardless of N.  A single voice sits dead centre.
+    for (int i = 0; i < voiceCount_; ++i)
+    {
+        const float t =
+            voiceCount_ == 1 ? 0.5f : static_cast<float>(i) / static_cast<float>(voiceCount_ - 1);
+        panL_[i] = std::cos(0.5f * kPi * t);
+        panR_[i] = std::sin(0.5f * kPi * t);
+    }
 }
 
 void Chorus::setRate(float hz)
@@ -164,10 +179,6 @@ void Chorus::processStereo(float in, float& outL, float& outR)
     phase_ += phaseInc_;
     phase_ -= std::floor(phase_);
 
-    // Per-voice pan position: voice i pans to `t = i/(N−1) ∈ [0,1]`, then
-    // equal-power law `gainL = cos(π/2 · t)`, `gainR = sin(π/2 · t)` keeps
-    // the mono sum energy-constant regardless of N.  Single-voice case sits
-    // dead centre.
     float wetL   = 0.0f;
     float wetR   = 0.0f;
     float wetSum = 0.0f;  // used for feedback tap (mono-sum semantics match processMono)
@@ -175,17 +186,8 @@ void Chorus::processStereo(float in, float& outL, float& outR)
     {
         const float v = readAt(voiceDelay(i));
         wetSum += v;
-
-        float panT;
-        if (voiceCount_ == 1)
-            panT = 0.5f; // centred
-        else
-            panT = static_cast<float>(i) / static_cast<float>(voiceCount_ - 1);
-
-        const float gL = std::cos(0.5f * static_cast<float>(M_PI) * panT);
-        const float gR = std::sin(0.5f * static_cast<float>(M_PI) * panT);
-        wetL += v * gL;
-        wetR += v * gR;
+        wetL += v * panL_[i];
+        wetR += v * panR_[i];
     }
     // Normalise the panned sums by 1/N to match processMono's mean-of-voices
     // scaling — this keeps the two channels bounded regardless of voice count

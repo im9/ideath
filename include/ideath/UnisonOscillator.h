@@ -83,6 +83,9 @@ public:
 
 private:
     void updateFrequencies();
+    void updateDriftIncrements();
+    float driftCents(int i) const; // voice i's drift LFO at its current phase
+    float driftRatio(int i) const; // the same as a frequency ratio
 
     float sampleRate_ = 44100.0f;
     float frequency_ = 440.0f;

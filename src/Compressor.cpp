@@ -12,6 +12,11 @@ namespace {
 // e^−k·(1 + k) = e^−1, so a step reaches 63.2 % (1 − e^−1, the one-pole
 // mark) exactly at the set time τ.
 constexpr float kStageScale = 2.1461932f;
+
+float stageCoeff(float seconds, float sampleRate)
+{
+    return std::exp(-kStageScale / (seconds * sampleRate));
+}
 }
 
 Compressor::Compressor()
@@ -23,7 +28,8 @@ void Compressor::prepare(float sampleRate)
 {
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     // The settings are kept; only the time constants depend on the rate.
-    updateTimeCoeffs();
+    attackCoeff_ = stageCoeff(attackSec_, sampleRate_);
+    releaseCoeff_ = stageCoeff(releaseSec_, sampleRate_);
     reset();
 }
 
@@ -58,7 +64,7 @@ void Compressor::setAttack(float seconds)
     const float clamped = std::max(seconds, 0.0001f);
     if (clamped == attackSec_) return;
     attackSec_ = clamped;
-    attackCoeff_ = std::exp(-kStageScale / (attackSec_ * sampleRate_));
+    attackCoeff_ = stageCoeff(attackSec_, sampleRate_);
 }
 
 void Compressor::setRelease(float seconds)
@@ -67,13 +73,7 @@ void Compressor::setRelease(float seconds)
     const float clamped = std::max(seconds, 0.001f);
     if (clamped == releaseSec_) return;
     releaseSec_ = clamped;
-    releaseCoeff_ = std::exp(-kStageScale / (releaseSec_ * sampleRate_));
-}
-
-void Compressor::updateTimeCoeffs()
-{
-    attackCoeff_ = std::exp(-kStageScale / (attackSec_ * sampleRate_));
-    releaseCoeff_ = std::exp(-kStageScale / (releaseSec_ * sampleRate_));
+    releaseCoeff_ = stageCoeff(releaseSec_, sampleRate_);
 }
 
 void Compressor::setMakeup(float dB)

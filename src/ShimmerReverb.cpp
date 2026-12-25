@@ -1,12 +1,16 @@
 #include <ideath/HallReverb.h>
 #include <ideath/ShimmerReverb.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
 
-static constexpr float kPi = 3.141592654f;
+using detail::kAntiDenormal;
+using detail::kPi;
+using detail::kTwoPi;
+using detail::nextPow2;
 
 // Grain period 100 ms: long enough that the grain rate (10 Hz, 40 Hz with
 // four overlapping grains) sits below the roughness band; the old 43 ms
@@ -37,7 +41,6 @@ static constexpr float kGrainPowerSum = 1.5f; // Σw²
 static constexpr float kMinGrainGain = 0.5f;          // in phase: 1 / Σw
 static constexpr float kMaxGrainGain = 0.81649658f;   // decorrelated: 1 / √Σw²
 static constexpr float kGrainPowerTauSec = 0.05f;
-static constexpr float kAntiDenormal = 1e-25f;
 // High-pass on the voices' source.  Pitch shifting maps DC to DC, and the
 // FDN's DC response is 1/(1 − g) (all lines in phase) — ≈ 27× at size 0.5
 // — so without it the Feedback loop runs away at DC.  20 Hz removes that
@@ -83,11 +86,7 @@ void ShimmerReverb::prepare(float sampleRate)
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     sampleRate = sampleRate_;
 
-    int size = 1;
-    while (size < static_cast<int>(std::ceil(kMaxPreDelay * sampleRate)) + 1)
-        size <<= 1;
-    preDelay_.assign(static_cast<size_t>(size), 0.0f);
-    preDelayMask_ = size - 1;
+    preDelay_.prepare(sampleRate, kMaxPreDelay);
 
     grainSamples_ = kGrainSec * sampleRate;
     searchSamples_ = static_cast<int>(kSearchSec * sampleRate);
@@ -101,9 +100,7 @@ void ShimmerReverb::prepare(float sampleRate)
     const float maxRatio = 4.0f * std::pow(2.0f, kMaxDetuneCents / 1200.0f);
     const int maxDelay = static_cast<int>(std::ceil((maxRatio - 1.0f) * grainSamples_))
                        + searchSamples_ + corrSamples_ + 8;
-    int vsize = 1;
-    while (vsize < maxDelay)
-        vsize <<= 1;
+    const int vsize = nextPow2(maxDelay);
     for (Voice& v : voices_)
     {
         v.buffer.assign(static_cast<size_t>(vsize), 0.0f);
@@ -115,9 +112,8 @@ void ShimmerReverb::prepare(float sampleRate)
     window_.resize(kWindowSize + 1);
     for (int i = 0; i <= kWindowSize; ++i)
         window_[static_cast<size_t>(i)] =
-            0.5f - 0.5f * std::cos(2.0f * kPi * static_cast<float>(i) / kWindowSize);
+            0.5f - 0.5f * std::cos(kTwoPi * static_cast<float>(i) / kWindowSize);
 
-    preDelaySamples_ = static_cast<int>(preDelaySec_ * sampleRate);
     tank_.prepare(sampleRate);
     tank_.setDecay(HallReverb::sizeToT60(size_));
     reset();
@@ -126,8 +122,7 @@ void ShimmerReverb::prepare(float sampleRate)
 
 void ShimmerReverb::reset()
 {
-    std::fill(preDelay_.begin(), preDelay_.end(), 0.0f);
-    preDelayWrite_ = 0;
+    preDelay_.reset();
     sourceHp_.reset();
     for (Voice& v : voices_)
     {
@@ -199,11 +194,7 @@ void ShimmerReverb::setFreeze(bool freeze)
 
 void ShimmerReverb::setPreDelay(float seconds)
 {
-    if (std::isnan(seconds)) return;
-    const float s = std::clamp(seconds, 0.0f, kMaxPreDelay);
-    // Seconds are kept so prepare() at another rate keeps the time.
-    preDelaySec_ = s;
-    preDelaySamples_ = static_cast<int>(s * sampleRate_);
+    preDelay_.setDelay(seconds);
 }
 
 void ShimmerReverb::setModDepth(float depth)
@@ -492,10 +483,7 @@ std::pair<float, float> ShimmerReverb::process(float input)
     // and the tank.
     input = detail::finiteOrZero(input);
 
-    preDelay_[static_cast<size_t>(preDelayWrite_)] = input;
-    const float delayed =
-        preDelay_[static_cast<size_t>((preDelayWrite_ - preDelaySamples_) & preDelayMask_)];
-    preDelayWrite_ = (preDelayWrite_ + 1) & preDelayMask_;
+    const float delayed = preDelay_.process(input);
 
     const float source = sourceHp_.process(mode_ == Mode::Feedback ? tank_.monoTap() : delayed);
     const float detune = tank_.lfo() * tank_.modDepth() * kMaxDetuneCents;

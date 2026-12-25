@@ -102,8 +102,6 @@ private:
 
     // Filter state
     FilterType filterType_ = FilterType::Off;
-    float filterFreq_ = 1000.0f;
-    float filterQ_ = 0.707f;
 
     // LFO modulation
     float lfoPitchDepth_ = 0.0f; // in semitones

@@ -2,32 +2,14 @@
 // voice built on it (MatrixFM.cpp, MatrixSynth.cpp), which then
 // instantiates it for its own operator counts.  Not a public header.
 #include <ideath/MatrixVoiceCore.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 
 #include <algorithm>
 #include <cmath>
 
-// Forces the per-sample operator hook into the core's render loop: without
-// it clang -O3 keeps the 4-operator loop out of line and the 2× render
-// (two calls per output sample) loses ≈ 30 % to the call and the stack
-// round trip of y[].  The voice headers put it on their declarations (and
-// undefine it); this definition is for the definitions in each .cpp.
-#if defined(_MSC_VER)
-#define IDEATH_MATRIX_INLINE __forceinline
-#elif defined(__GNUC__) || defined(__clang__)
-#define IDEATH_MATRIX_INLINE inline __attribute__((always_inline))
-#else
-#define IDEATH_MATRIX_INLINE inline
-#endif
-
 namespace ideath {
 namespace detail {
-
-namespace matrix_voice {
-
-constexpr float kPi = 3.14159265358979323846f;
-
-} // namespace matrix_voice
 
 template <int N, class D>
 MatrixVoiceCore<N, D>::MatrixVoiceCore()
@@ -50,15 +32,11 @@ template <int N, class D>
 void MatrixVoiceCore<N, D>::applyRate()
 {
     rate_ = sampleRate_ * static_cast<float>(factor_);
-    glideSamples_ = std::max(1, static_cast<int>(std::lround(glideSeconds_ * rate_)));
-    freqGlideSamples_ = freqGlideSeconds_ > 0.0f
-                            ? std::max(1, static_cast<int>(std::lround(freqGlideSeconds_ * rate_)))
-                            : 0;
-    chokeSamples_ = std::max(1, static_cast<int>(std::lround(kChokeSeconds * rate_)));
+    glideSamples_ = samplesFor(glideSeconds_);
+    freqGlideSamples_ = freqGlideSeconds_ > 0.0f ? samplesFor(freqGlideSeconds_) : 0;
+    chokeSamples_ = samplesFor(kChokeSeconds);
     for (auto& op : ops_)
     {
-        // AdsrEnvelope turns seconds into per-sample rates when they are set,
-        // so a new rate needs them set again (prepare also resets it).
         op.env.prepare(rate_);
         op.env.setAttack(op.attack);
         op.env.setDecay(op.decay);
@@ -81,14 +59,7 @@ void MatrixVoiceCore<N, D>::reset()
         op.y2 = 0.0f;
         op.env.reset();
     }
-    for (auto& row : mod_)
-        for (auto& g : row) g.snap();
-    for (auto& g : out_) g.snap();
-    for (auto& g : level_) g.snap();
-    derived().snapGlides();
-    snapPitch();
-    glideTicks_ = 0;
-    landRouting();
+    snapAllGlides();
     chokePos_ = -1;
     gateStart_ = 0;
     pendingGate_ = -1;
@@ -97,6 +68,25 @@ void MatrixVoiceCore<N, D>::reset()
     flush_ = 0;
     decimator_.reset();
     derived().onReset();
+}
+
+template <int N, class D>
+void MatrixVoiceCore<N, D>::snapAllGlides()
+{
+    for (auto& row : mod_)
+        for (auto& g : row) g.snap();
+    for (auto& g : out_) g.snap();
+    for (auto& g : level_) g.snap();
+    derived().snapGlides();
+    snapPitch();
+    glideTicks_ = 0;
+    landRouting();
+}
+
+template <int N, class D>
+int MatrixVoiceCore<N, D>::samplesFor(float seconds) const
+{
+    return std::max(1, static_cast<int>(std::lround(seconds * rate_)));
 }
 
 // --- Pitch ---------------------------------------------------------------
@@ -140,9 +130,7 @@ void MatrixVoiceCore<N, D>::setFrequencyGlideTime(float seconds)
 {
     if (std::isnan(seconds)) return;
     freqGlideSeconds_ = std::clamp(seconds, 0.0f, kMaxGlideSeconds);
-    freqGlideSamples_ = freqGlideSeconds_ > 0.0f
-                            ? std::max(1, static_cast<int>(std::lround(freqGlideSeconds_ * rate_)))
-                            : 0;
+    freqGlideSamples_ = freqGlideSeconds_ > 0.0f ? samplesFor(freqGlideSeconds_) : 0;
 }
 
 template <int N, class D>
@@ -150,7 +138,13 @@ void MatrixVoiceCore<N, D>::setGlideTime(float seconds)
 {
     if (std::isnan(seconds)) return;
     glideSeconds_ = std::clamp(seconds, 0.0f, kMaxGlideSeconds);
-    glideSamples_ = std::max(1, static_cast<int>(std::lround(glideSeconds_ * rate_)));
+    glideSamples_ = samplesFor(glideSeconds_);
+}
+
+template <int N, class D>
+double MatrixVoiceCore<N, D>::tunedFactor(const Operator& op)
+{
+    return op.ratio * std::pow(2.0, op.detuneCents / 1200.0);
 }
 
 template <int N, class D>
@@ -163,7 +157,7 @@ template <int N, class D>
 void MatrixVoiceCore<N, D>::updatePhaseIncrements()
 {
     for (auto& op : ops_)
-        op.freqFactor = op.ratio * std::pow(2.0, op.detuneCents / 1200.0);
+        op.freqFactor = tunedFactor(op);
     // Called with the voice silent (a rate change): pitch glides land.
     pitchBits_ = 0;
     freqLog_.remaining = 0;
@@ -181,7 +175,7 @@ void MatrixVoiceCore<N, D>::retune(int i)
         // At once: the same factor and increment updatePhaseIncrements
         // computes, for this operator only (the others are unchanged).
         pitchBits_ &= ~bit;
-        op.freqFactor = op.ratio * std::pow(2.0, op.detuneCents / 1200.0);
+        op.freqFactor = tunedFactor(op);
         op.phaseInc = baseInc_ * op.freqFactor;
         return;
     }
@@ -203,7 +197,7 @@ void MatrixVoiceCore<N, D>::tickPitch()
         {
             // Landed: exactly the factor of a change made at once.
             pitchBits_ &= ~(1u << i);
-            op.freqFactor = op.ratio * std::pow(2.0, op.detuneCents / 1200.0);
+            op.freqFactor = tunedFactor(op);
         }
         else
         {
@@ -219,7 +213,7 @@ void MatrixVoiceCore<N, D>::snapPitch()
     if (pitchBits_ == 0 && freqLog_.remaining == 0) return;
     for (int i = 0; i < kNumOperators; ++i)
         if (pitchBits_ & (1u << i))
-            ops_[i].freqFactor = ops_[i].ratio * std::pow(2.0, ops_[i].detuneCents / 1200.0);
+            ops_[i].freqFactor = tunedFactor(ops_[i]);
     pitchBits_ = 0;
     freqLog_.remaining = 0;
     baseInc_ = static_cast<double>(baseFreq_) / rate_;
@@ -309,14 +303,7 @@ void MatrixVoiceCore<N, D>::restart()
     updateVelocityFactors();
     // The output is silent here (fade finished, or the voice was idle), so
     // glides can jump to their targets without a step.
-    for (auto& row : mod_)
-        for (auto& g : row) g.snap();
-    for (auto& g : out_) g.snap();
-    for (auto& g : level_) g.snap();
-    derived().snapGlides();
-    snapPitch();
-    glideTicks_ = 0;
-    landRouting();
+    snapAllGlides();
     for (auto& op : ops_)
     {
         if (phaseReset_)
@@ -593,7 +580,7 @@ float MatrixVoiceCore<N, D>::renderSample()
         const int p = ++chokePos_;
         out *= p >= chokeSamples_
                    ? 0.0f
-                   : 0.5f * (1.0f + std::cos(matrix_voice::kPi * static_cast<float>(p) / static_cast<float>(chokeSamples_)));
+                   : 0.5f * (1.0f + std::cos(kPi * static_cast<float>(p) / static_cast<float>(chokeSamples_)));
         if (p >= chokeSamples_) restart();
     }
     return out;

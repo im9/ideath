@@ -3,6 +3,19 @@
 #include "Antialiasing.h"
 #include "Envelope.h"
 
+// Forces the per-sample operator hook (and the small functions it is made of)
+// into the core's render loop: without it clang -O3 keeps the 4-operator loop
+// out of line and the 2× render (two calls per output sample) loses ≈ 30 % to
+// the call and the stack round trip of y[].  The attribute has to be on the
+// declarations for clang to honour it.
+#if defined(_MSC_VER)
+#define IDEATH_DETAIL_FORCE_INLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define IDEATH_DETAIL_FORCE_INLINE inline __attribute__((always_inline))
+#else
+#define IDEATH_DETAIL_FORCE_INLINE inline
+#endif
+
 namespace ideath {
 namespace detail {
 
@@ -260,6 +273,40 @@ protected:
     /// current target).
     void setGlide(Glide& g, float target);
 
+    // --- What a sample of an operator is made of (order: header, Routing) ---
+
+    /// Self-feedback: the edge on the diagonal × the mean of the operator's
+    /// last two outputs.
+    IDEATH_DETAIL_FORCE_INLINE float selfFeedback(int op) const
+    {
+        return mod_[op][op].value * 0.5f * (ops_[op].y1 + ops_[op].y2);
+    }
+
+    /// `sum` + every other operator's output × its edge into `dst` (radians).
+    /// Lower-numbered sources are this sample's `y`, higher-numbered ones the
+    /// previous sample's.
+    IDEATH_DETAIL_FORCE_INLINE float addInputs(float sum, const float* y, int dst) const
+    {
+        for (int src = 0; src < dst; ++src)
+            sum += mod_[src][dst].value * y[src];
+        for (int src = dst + 1; src < N; ++src)
+            sum += mod_[src][dst].value * ops_[src].y1;
+        return sum;
+    }
+
+    /// Advance the operator's envelope; its gain this sample.
+    IDEATH_DETAIL_FORCE_INLINE float nextGain(int op)
+    {
+        const float env = ops_[op].env.process();
+        return env * level_[op].value * ops_[op].velFactor;
+    }
+
+    static IDEATH_DETAIL_FORCE_INLINE void advancePhase(Operator& op, double inc)
+    {
+        op.phase += inc;
+        op.phase -= std::floor(op.phase);
+    }
+
     float sampleRate_ = 44100.0f;
     float baseFreq_ = 440.0f; // set (the target while a glide moves)
     float velocity_ = 1.0f;
@@ -279,6 +326,9 @@ protected:
 private:
     Derived& derived() { return static_cast<Derived&>(*this); }
 
+    static double tunedFactor(const Operator& op); // ratio · 2^(cents/1200)
+    int samplesFor(float seconds) const; // at the running rate, at least 1
+    void snapAllGlides();
     void updateRouting(); // output / level bits from the glide targets
     void landRouting();   // glides landed: only the targets count
     bool heard() const;   // a live carrier with level > 0 and output > 0 (or the fade runs)

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "PreDelay.h"
 #include "ReverbTank.h"
 #include <array>
 #include <utility>
@@ -211,11 +212,7 @@ private:
     float rho_ = 1.0f; // gain per sample for the set T60
     float inputGain_ = 1.0f;
 
-    std::vector<float> preDelay_;
-    int preDelayMask_ = 0;
-    int preDelayWrite_ = 0;
-    int preDelaySamples_ = 0;
-    float preDelaySec_ = 0.0f;
+    detail::PreDelay preDelay_;
 
     ReverbTank::DcBlocker inputHp_;
     ReverbTank::DcBlocker inputHp2_;

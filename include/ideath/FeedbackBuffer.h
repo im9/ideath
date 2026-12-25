@@ -57,6 +57,8 @@ private:
     float readSample(int pos) const;
     float readInterpolated(double pos) const;
     int effectiveLength() const;
+    double startPosition() const;            // where play() / overdub() begin
+    double wrapPosition(double pos) const;   // into [0, effectiveLength)
     // The longest crossfade kept: one past half the buffer.  The crossfade
     // acts only on loops longer than twice it, and a loop is at most the
     // buffer long, so anything from here up is off, as any longer request

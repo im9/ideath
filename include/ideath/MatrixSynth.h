@@ -2,20 +2,6 @@
 
 #include "MatrixVoiceCore.h"
 
-// Force-inlines the per-sample hook into MatrixVoiceCore's render loop
-// (see MatrixVoiceCore.inl); the attribute has to be on this declaration
-// for clang to honour it.  A caller's own definition is saved here and
-// restored at the end of this header.
-#pragma push_macro("IDEATH_MATRIX_INLINE")
-#undef IDEATH_MATRIX_INLINE
-#if defined(_MSC_VER)
-#define IDEATH_MATRIX_INLINE __forceinline
-#elif defined(__GNUC__) || defined(__clang__)
-#define IDEATH_MATRIX_INLINE inline __attribute__((always_inline))
-#else
-#define IDEATH_MATRIX_INLINE inline
-#endif
-
 #include <cstdint>
 
 namespace ideath {
@@ -396,7 +382,7 @@ private:
     };
 
     // MatrixVoiceCore hooks.
-    IDEATH_MATRIX_INLINE void renderOperators(float* y);
+    IDEATH_DETAIL_FORCE_INLINE void renderOperators(float* y);
     void onRate();
     void onReset();
     void beginNote();
@@ -404,7 +390,12 @@ private:
     void tickGlides();
     void snapGlides();
 
+    static constexpr float kInvMaxIndex = 1.0f / Core::kMaxModIndex; // edge radians → amount
+    /// Core::addInputs from 0 with the edges as amounts (0–1).
+    IDEATH_DETAIL_FORCE_INLINE float sumAmounts(const float* y, int dst) const;
+
     void applyStaged();
+    void restartKind(int op); // kind state, noise and phase history of a fresh voice
     void applyKind(int op, Kind kind);
     void takePendingKind(int op);
     void clearKindState(int op);
@@ -433,5 +424,3 @@ using MatrixSynth = BasicMatrixSynth<4>;
 using MatrixSynth6 = BasicMatrixSynth<6>;
 
 } // namespace ideath
-
-#pragma pop_macro("IDEATH_MATRIX_INLINE")

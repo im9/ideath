@@ -1,12 +1,11 @@
 #include <ideath/AllpassFilter.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 
 namespace ideath {
 
-// DC offset to prevent denormals accumulating in the feedback buffer.
-// Same value used across the library (see CLAUDE.md, commit eede258).
-static constexpr float kAntiDenormal = 1e-25f;
+using detail::kAntiDenormal;
 
 AllpassFilter::AllpassFilter()
 {

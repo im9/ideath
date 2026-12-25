@@ -1,16 +1,18 @@
 #include <ideath/Crossover.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
 
+using detail::kAntiDenormal;
+using detail::kPi;
+
 namespace {
 
 // 1/Q of a 2nd-order Butterworth section.
 constexpr float kK = 1.41421356237309504880f;
-// DC offset that keeps the SVF states out of the denormal range.
-constexpr float kAntiDenormal = 1e-25f;
 
 } // namespace
 
@@ -71,7 +73,7 @@ void Crossover::setFrequencies(float lowHz, float highHz)
 
 Crossover::Coeffs Crossover::coeffsFor(float hz, float sampleRate)
 {
-    const float g = std::tan(3.14159265358979323846f * hz / sampleRate);
+    const float g = std::tan(kPi * hz / sampleRate);
     Coeffs c;
     c.a1 = 1.0f / (1.0f + g * (g + kK));
     c.a2 = g * c.a1;

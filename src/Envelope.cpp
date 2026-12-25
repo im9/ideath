@@ -1,9 +1,17 @@
 #include <ideath/Envelope.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <cmath>
 #include <algorithm>
 
 namespace ideath {
+
+// Per-sample step of a linear 0 → 1 rise in `seconds`, at least one sample.
+static float attackStep(float seconds, float sampleRate)
+{
+    const float samples = std::max(1.0f, seconds * sampleRate);
+    return 1.0f / samples;
+}
 
 // ---- DecayEnvelope ----
 
@@ -25,10 +33,7 @@ void DecayEnvelope::setDecay(float seconds)
     if (std::isnan(seconds)) return;
     decaySec_ = seconds;
     hasDecay_ = true;
-    // Exponential decay coefficient: reaches ~-60 dB in `seconds`.
-    // coef = exp(-6.9 / (seconds * sampleRate))  [6.9 ≈ ln(1000)]
-    const float samples = std::max(1.0f, seconds * sampleRate_);
-    decayCoef_ = std::exp(-6.9078f / samples);
+    decayCoef_ = detail::decayCoef60(seconds, sampleRate_);
 }
 
 void DecayEnvelope::trigger(float level)
@@ -62,18 +67,11 @@ float DecayEnvelope::process()
 
 // ---- AdsrEnvelope ----
 
-float AdsrEnvelope::calcCoef(float timeSeconds, float sampleRate)
-{
-    const float samples = std::max(1.0f, timeSeconds * sampleRate);
-    return std::exp(-6.9078f / samples);
-}
-
 void AdsrEnvelope::prepare(float sampleRate)
 {
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     // ~1ms retrigger fade: exponential decay reaching -60 dB in 1ms.
-    const float retriggerSamples = std::max(1.0f, 0.001f * sampleRate_);
-    retriggerCoef_ = std::exp(-6.9078f / retriggerSamples);
+    retriggerCoef_ = detail::decayCoef60(0.001f, sampleRate_);
     applyTimes();
     reset();
 }
@@ -100,9 +98,7 @@ void AdsrEnvelope::setAttack(float seconds)
     if (std::isnan(seconds)) return;
     attackSec_ = seconds;
     hasAttack_ = true;
-    // Attack rate: linear rise from 0 to 1 in `seconds`.
-    const float samples = std::max(1.0f, seconds * sampleRate_);
-    attackRate_ = 1.0f / samples;
+    attackRate_ = attackStep(seconds, sampleRate_);
 }
 
 void AdsrEnvelope::setDecay(float seconds)
@@ -110,7 +106,7 @@ void AdsrEnvelope::setDecay(float seconds)
     if (std::isnan(seconds)) return;
     decaySec_ = seconds;
     hasDecay_ = true;
-    decayCoef_ = calcCoef(seconds, sampleRate_);
+    decayCoef_ = detail::decayCoef60(seconds, sampleRate_);
 }
 
 void AdsrEnvelope::setSustain(float level)
@@ -124,7 +120,7 @@ void AdsrEnvelope::setRelease(float seconds)
     if (std::isnan(seconds)) return;
     releaseSec_ = seconds;
     hasRelease_ = true;
-    releaseCoef_ = calcCoef(seconds, sampleRate_);
+    releaseCoef_ = detail::decayCoef60(seconds, sampleRate_);
 }
 
 void AdsrEnvelope::setCurve(float curve)
@@ -271,7 +267,7 @@ float AdsrEnvelope::process()
     // continuous regardless of curve.
     //
     // Implementation choice (option A from the spec): a simple pow() shaper
-    // is the cheapest path that integrates with the existing calcCoef-based
+    // is the cheapest path that integrates with the existing per-sample-factor
     // engine without disturbing any of its timing math.
     if (curve_ == 0.0f)
         return level_;
@@ -335,9 +331,7 @@ void AREnvelope::setAttack(float seconds)
     if (std::isnan(seconds)) return;
     attackSec_ = seconds;
     hasAttack_ = true;
-    // Linear rise from 0 to 1 in `seconds`, matching AdsrEnvelope's attack shape.
-    const float samples = std::max(1.0f, seconds * sampleRate_);
-    attackRate_ = 1.0f / samples;
+    attackRate_ = attackStep(seconds, sampleRate_);
 }
 
 void AREnvelope::setRelease(float seconds)
@@ -345,9 +339,7 @@ void AREnvelope::setRelease(float seconds)
     if (std::isnan(seconds)) return;
     releaseSec_ = seconds;
     hasRelease_ = true;
-    // Exponential decay reaching ~-60 dB in `seconds`.
-    const float samples = std::max(1.0f, seconds * sampleRate_);
-    releaseCoef_ = std::exp(-6.9078f / samples);
+    releaseCoef_ = detail::decayCoef60(seconds, sampleRate_);
 }
 
 void AREnvelope::noteOn()

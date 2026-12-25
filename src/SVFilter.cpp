@@ -1,12 +1,13 @@
 #include <ideath/SVFilter.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <cmath>
 #include <algorithm>
 
 namespace ideath {
 
-// Tiny DC offset to flush denormals in filter state.
-static constexpr float kAntiDenormal = 1e-25f;
+using detail::kAntiDenormal;
+using detail::kPi;
 
 SVFilter::SVFilter()
 {
@@ -36,14 +37,19 @@ void SVFilter::reset()
 void SVFilter::setCutoff(float freqHz)
 {
     if (std::isnan(freqHz)) return;
-    cutoffHz_ = std::clamp(freqHz, 5.0f, sampleRate_ * 0.45f);
+    const float hz = std::clamp(freqHz, 5.0f, sampleRate_ * 0.45f);
+    // Hosts call setters every sample; skip the tan() when nothing moved.
+    if (hz == cutoffHz_) return;
+    cutoffHz_ = hz;
     updateCoefficients();
 }
 
 void SVFilter::setResonance(float r)
 {
     if (std::isnan(r)) return;
-    resonance_ = std::clamp(r, 0.0f, 0.99f);
+    const float res = std::clamp(r, 0.0f, 0.99f);
+    if (res == resonance_) return;
+    resonance_ = res;
     updateCoefficients();
 }
 
@@ -84,7 +90,7 @@ float SVFilter::process(float x)
 
 void SVFilter::updateCoefficients()
 {
-    g_  = std::tan(static_cast<float>(M_PI) * cutoffHz_ / sampleRate_);
+    g_  = std::tan(kPi * cutoffHz_ / sampleRate_);
     k_  = 2.0f - 2.0f * resonance_;
     a1_ = 1.0f / (1.0f + g_ * (g_ + k_));
     a2_ = g_ * a1_;

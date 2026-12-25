@@ -1,4 +1,5 @@
 #include <ideath/MultiShapeWavetable.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 
 #include <algorithm>
@@ -9,10 +10,10 @@
 
 namespace ideath {
 
-namespace {
+using detail::kPi;
+using detail::kTwoPi;
 
-constexpr float kPi    = 3.14159265358979323846f;
-constexpr float kTwoPi = 6.28318530717958647692f;
+namespace {
 
 // Octave-band mipmap boundary frequencies.
 // Level k's table is generated using band-limit baseFreq = kMipmapFreqs[k],
@@ -176,7 +177,7 @@ void buildMetallic(float* table, int size, float baseFreq, float sr)
     }
 }
 
-void buildFormant(float* table, int size, float baseFreq, float sr,
+void buildFormant(float* table, int size, float baseFreq,
                   float f1, float bw1, float a1Amp,
                   float f2, float bw2, float a2Amp,
                   float f3, float bw3, float a3Amp,
@@ -186,7 +187,6 @@ void buildFormant(float* table, int size, float baseFreq, float sr,
     // peaks centred at the formant frequencies, with an additional 1/h
     // envelope so high harmonics don't dominate.  Skips harmonics whose
     // combined amplitude falls below 0.001 to avoid wasted compute.
-    (void)sr; // f, baseFreq, nyquist already implicit in maxHarmonics
     for (int h = 1; h <= maxHarmonics; ++h)
     {
         const float f = static_cast<float>(h) * baseFreq;
@@ -226,7 +226,7 @@ void generateTable(float* table, int size, Shape shape, float baseFreq, float sr
         case Shape::FormantA:
             // "A" formant — F1=730, F2=1090, F3=2440 (bandwidths: the
             // Gaussian peaks' standard deviations, Hz).
-            buildFormant(table, size, baseFreq, sr,
+            buildFormant(table, size, baseFreq,
                          730.0f, 80.0f,  1.0f,
                          1090.0f, 100.0f, 0.7f,
                          2440.0f, 120.0f, 0.4f,
@@ -234,7 +234,7 @@ void generateTable(float* table, int size, Shape shape, float baseFreq, float sr
             break;
         case Shape::FormantO:
             // "O" formant — F1=570, F2=840, F3=2410.
-            buildFormant(table, size, baseFreq, sr,
+            buildFormant(table, size, baseFreq,
                          570.0f, 70.0f,  1.0f,
                          840.0f, 90.0f,  0.6f,
                          2410.0f, 120.0f, 0.3f,

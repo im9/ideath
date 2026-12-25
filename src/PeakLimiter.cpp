@@ -15,17 +15,12 @@ void PeakLimiter::prepare(float sampleRate)
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     // The settings are kept; the release coefficient and the lookahead
     // length in samples are recomputed for the new rate.
-    releaseCoeff_ = std::exp(-1.0f / (releaseSec_ * sampleRate_));
+    setRelease(releaseSec_);
     applyLookahead();
     reset();
 }
 
 void PeakLimiter::reset()
-{
-    clearState();
-}
-
-void PeakLimiter::clearState()
 {
     std::fill(delayBuf_.begin(), delayBuf_.end(), 0.0f);
     std::fill(delayBufR_.begin(), delayBufR_.end(), 0.0f);
@@ -81,7 +76,7 @@ void PeakLimiter::applyLookahead()
         dequeVal_.assign(n, 1.0f);
         dequePos_.assign(n, 0);
         holdBuf_.assign(n, 1.0f);
-        clearState();
+        reset();
     }
 }
 

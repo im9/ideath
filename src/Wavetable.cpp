@@ -1,13 +1,12 @@
 #include <ideath/Wavetable.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <cmath>
 #include <algorithm>
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
 namespace ideath {
+
+using detail::kTwoPi;
 
 void Wavetable::prepare(float sampleRate)
 {
@@ -118,7 +117,7 @@ Wavetable Wavetable::sineTable(int size)
     float buf[kMaxTableSize];
     size = std::clamp(size, 1, kMaxTableSize);
     for (int i = 0; i < size; ++i)
-        buf[i] = std::sin(2.0f * static_cast<float>(M_PI) * static_cast<float>(i)
+        buf[i] = std::sin(kTwoPi * static_cast<float>(i)
                           / static_cast<float>(size));
     wt.setTableNormalized(buf, size);
     return wt;

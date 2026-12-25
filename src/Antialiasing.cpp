@@ -1,4 +1,5 @@
 #include <ideath/Antialiasing.h>
+#include "DspCommon.h"
 #include <algorithm>
 #include <cmath>
 
@@ -29,7 +30,6 @@ std::array<float, Halfband2x::kTaps> designTaps()
     constexpr int kN = Halfband2x::kTaps;
     constexpr int kC = kN / 2;
     constexpr double kBeta = 8.0;
-    const double pi = 3.14159265358979323846;
     std::array<double, kN> h{};
     double denseSum = 0.0;
     for (int j = 0; j < kN; ++j)
@@ -39,7 +39,7 @@ std::array<float, Halfband2x::kTaps> designTaps()
             continue; // centre handled below; even offsets are exact zeros
         const double r = 2.0 * j / (kN - 1) - 1.0;
         const double w = besselI0(kBeta * std::sqrt(1.0 - r * r)) / besselI0(kBeta);
-        h[static_cast<size_t>(j)] = std::sin(pi * k / 2.0) / (pi * k) * w;
+        h[static_cast<size_t>(j)] = std::sin(kPiD * k / 2.0) / (kPiD * k) * w;
         denseSum += h[static_cast<size_t>(j)];
     }
     // Unity DC per polyphase branch: dense taps sum to 1/2, centre 1/2.

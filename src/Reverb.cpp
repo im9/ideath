@@ -1,11 +1,12 @@
 #include <ideath/Reverb.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
 
-static constexpr float kAntiDenormal = 1e-25f;
+using detail::kAntiDenormal;
 
 // Freeverb comb filter delay lengths (at 44100 Hz)
 static constexpr int kCombTunings[8] = {

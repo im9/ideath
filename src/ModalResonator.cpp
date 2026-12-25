@@ -1,12 +1,14 @@
 #include <ideath/ModalResonator.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
 
+using detail::kPi;
+
 namespace {
-constexpr float kPi   = 3.14159265358979323846f;
 constexpr float kLn1k = 6.9077552789821368f;  // ln(1000) — −60 dB in nats
 } // namespace
 

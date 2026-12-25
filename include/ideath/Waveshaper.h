@@ -143,7 +143,7 @@ public:
     Antialiasing getAntialiasing() const { return aaMode_; }
 
     /// Delay in samples: 0 (Off), 0.5 (Adaa), 22.75 (Adaa2x).
-    float latencySamples() const;
+    float latencySamples() const { return detail::adaaLatency(aaMode_); }
 
     /// The naive curve (no anti-aliasing, no DC blocker).  `bias` and
     /// `deadZone` are used as given (clamp them first); drive likewise.
