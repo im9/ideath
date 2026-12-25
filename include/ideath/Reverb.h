@@ -19,7 +19,8 @@ public:
     /// Initialize with sample rate, allocate buffers, call reset().
     void prepare(float sampleRate);
 
-    /// Clear all buffers and reset to initial state.
+    /// Clear all buffers and reset to initial state.  A freeze that is set
+    /// stays set, at the end of its ramp.
     void reset();
 
     /// Room size (0.0–1.0). Controls comb filter feedback.
@@ -31,7 +32,15 @@ public:
     /// Dry/wet mix (0.0 = fully dry, 1.0 = fully wet).
     void setMix(float mix);
 
-    /// Freeze mode. When true, feedback = 1.0, damp = 0 (infinite sustain).
+    /// Freeze transition time (seconds), the same as ReverbTank's: input
+    /// gain, comb feedback and damping move together, linearly.  30 ms
+    /// spreads each partial over ±33 Hz, inside a critical band, so it is
+    /// heard as a level change and not as a click.
+    static constexpr float kFreezeRampSec = 0.03f;
+
+    /// Freeze mode. When true, feedback = 1.0, damp = 0 (infinite sustain)
+    /// and the input is muted, reached over kFreezeRampSec in both
+    /// directions (no click); from then on the held tail is lossless.
     void setFreeze(bool freeze);
 
     /// Process one mono input sample. Returns {left, right}.
@@ -49,6 +58,8 @@ private:
     float damp_ = 0.5f;
     float mix_ = 0.5f;
     bool freeze_ = false;
+    float freezeAmount_ = 0.0f; // ramp position, 0 = free, 1 = frozen
+    float freezeStep_ = 0.0f;   // ramp increment per sample
 
     // Derived parameters
     float feedback_ = 0.0f;
@@ -68,6 +79,9 @@ private:
         void setSize(int size);
         void clear();
         float process(float input, float feedback, float damp1, float damp2);
+        // The same, plus `hold` of the undamped loop.
+        float processFreeze(float input, float gain, float damp1, float damp2,
+                            float hold);
     };
 
     // --- Allpass filter ---

@@ -23,6 +23,7 @@ void FeedbackBuffer::reset()
     writePos_ = 0;
     readPos_ = 0.0;
     loopLength_ = 0;
+    overdubPos_ = -1;
     mode_ = Mode::Stopped;
 }
 
@@ -52,7 +53,10 @@ void FeedbackBuffer::setCrossfade(float seconds)
     // cast.
     const float samples = std::clamp(seconds * sampleRate_, 0.0f,
                                      static_cast<float>(maxCrossfade()));
+    if (static_cast<int>(samples) == crossfadeSamples_)
+        return;
     crossfadeSamples_ = static_cast<int>(samples);
+    overdubPos_ = -1; // the seam moved: the latched tail is another cell now
     rebuildSeamTable();
 }
 
@@ -107,6 +111,7 @@ void FeedbackBuffer::overdub()
     if (loopLength_ > 0)
     {
         readPos_ = startPosition();
+        overdubPos_ = -1;
         mode_ = Mode::Overdub;
     }
 }
@@ -135,14 +140,14 @@ int FeedbackBuffer::effectiveLength() const
     // (pos = effectiveLength − 1 → pos = 0) seamless regardless of signal
     // shape, because buf[effLen − 1] and the pos=0 blend both converge to
     // the same audio neighborhood.
-    if (crossfadeSamples_ <= 0 || loopLength_ <= crossfadeSamples_ * 2)
+    if (!crossfadeActive())
         return loopLength_;
     return loopLength_ - crossfadeSamples_;
 }
 
 float FeedbackBuffer::readSample(int pos) const
 {
-    if (crossfadeSamples_ <= 0 || loopLength_ <= crossfadeSamples_ * 2)
+    if (!crossfadeActive())
         return buffer_[static_cast<size_t>(pos)];
 
     // Blend head [0, cf) with tail [loopLength − cf, loopLength).
@@ -185,6 +190,43 @@ float FeedbackBuffer::readInterpolated(double pos) const
     return s0 + frac * (s1 - s0);
 }
 
+void FeedbackBuffer::writeOverdub(int pos, float input)
+{
+    // The feedback scales the stored samples, not the signal read from
+    // them.  Writing the read signal back processes the loop again on every
+    // pass: the seam blend (h·sin + t·cos) grows toward t·cos / (1 − sin),
+    // and at a fractional position the interpolation is a low-pass.
+    //
+    // Inside the seam two cells sound together, the head h and its partner
+    // t in the tail.  Both are scaled by the feedback and take the input
+    // through their own read gain, so the next pass reads
+    //   (fb·h + x·sin)·sin + (fb·t + x·cos)·cos = fb·(h·sin + t·cos) + x,
+    // the same as anywhere else in the loop, and x runs on across the wrap
+    // (at pos 0 all of it is in the tail, which follows the last cell).
+    //
+    // Below unity speed the head stays on a cell for several samples: each
+    // of them starts again from what the cell held before (the last input
+    // wins), so feedback and input count once per pass.
+    const bool seam = crossfadeActive() && pos < crossfadeSamples_;
+    const size_t head = static_cast<size_t>(pos);
+    const size_t tail = seam ? static_cast<size_t>(loopLength_ - crossfadeSamples_ + pos) : head;
+    if (pos != overdubPos_)
+    {
+        overdubPos_ = pos;
+        overdubHead_ = buffer_[head];
+        if (seam)
+            overdubTail_ = buffer_[tail];
+    }
+
+    if (seam)
+    {
+        buffer_[head] = input * seamHeadGain_[head] + overdubHead_ * feedback_ + kAntiDenormal;
+        buffer_[tail] = input * seamTailGain_[head] + overdubTail_ * feedback_ + kAntiDenormal;
+        return;
+    }
+    buffer_[head] = input + overdubHead_ * feedback_ + kAntiDenormal;
+}
+
 float FeedbackBuffer::process(float input)
 {
     // A non-finite sample is silence: recorded, it would replay every pass.
@@ -215,15 +257,16 @@ float FeedbackBuffer::process(float input)
 
     case Mode::Overdub:
     {
-        const float existing = readInterpolated(readPos_);
-        output = existing;
+        output = readInterpolated(readPos_);
         // Tape-style: write at read position. Skip write when frozen (speed=0)
         if (speed_ != 0.0f)
-        {
-            const int wp = static_cast<int>(wrapPosition(readPos_));
-            buffer_[static_cast<size_t>(wp)] = input + existing * feedback_ + kAntiDenormal;
-        }
-        readPos_ = wrapPosition(readPos_ + static_cast<double>(speed_));
+            writeOverdub(static_cast<int>(wrapPosition(readPos_)), input);
+        const double next = readPos_ + static_cast<double>(speed_);
+        // Compared before the wrap: a loop can be so short, or a step so
+        // long, that the head comes back to the cell it just left.
+        if (std::floor(next) != std::floor(readPos_))
+            overdubPos_ = -1;
+        readPos_ = wrapPosition(next);
         return input * (1.0f - mix_) + output * mix_;
     }
     }

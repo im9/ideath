@@ -672,3 +672,215 @@ TEST_CASE("FeedbackBuffer: prepare() at a new rate keeps the settings", "[feedba
         REQUIRE(run(a) == run(b));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Overdub writes back the stored samples, not the read signal
+// ---------------------------------------------------------------------------
+
+namespace {
+// Loop and crossfade used below: 5 ms = 220 samples at 44.1 kHz, so the
+// playable length is 10000 − 220 = 9780, a whole number of steps at every
+// speed tested (9780 / 1.5 = 6520): each pass reads the same positions.
+constexpr int kSeamLoop = 10000;
+constexpr int kSeamLen = 220;
+constexpr int kSeamPlayable = kSeamLoop - kSeamLen;
+
+// Reading back x written through the seam gains gives x·(sin² + cos²).
+// Each gain is within 2^−24 relative (so the sum of squares within 2^−23)
+// and the products and sums round three more times: 5·2^−24 of |x| ≤ 1.
+constexpr float kSeamRounding = 5.0f / 16777216.0f;
+
+// White noise, so head and tail of the seam are unrelated.
+void recordNoise(ideath::FeedbackBuffer& fb, int n)
+{
+    uint32_t state = 0x9E3779B9u;
+    fb.record();
+    for (int i = 0; i < n; ++i)
+    {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        fb.process(0.25f * (static_cast<float>(state) / 2147483648.0f - 1.0f));
+    }
+    fb.stop();
+}
+
+// One pass of playback at speed 1.
+std::vector<float> playPass(ideath::FeedbackBuffer& fb)
+{
+    fb.setSpeed(1.0f);
+    fb.play();
+    std::vector<float> out(static_cast<size_t>(kSeamPlayable));
+    for (float& v : out)
+        v = fb.process(0.0f);
+    fb.stop();
+    return out;
+}
+} // namespace
+
+TEST_CASE("FeedbackBuffer: overdub at feedback 1 without input holds the loop for 10 s", "[feedbackbuffer][stability]")
+{
+    // Nothing is added and nothing is taken away, so every pass reads what
+    // the first one read, bit for bit, in the seam as elsewhere (the 1e−25
+    // anti-denormal offset is below half an ULP of any noise sample here:
+    // the smallest non-zero |x| is 0.25 · 2^−24).  Writing the crossfaded
+    // read back took the seam from RMS 0.14 to 0.37 in 20 passes, and the
+    // interpolated read at speed 0.5 took the loop from 0.12 to 0.06.
+    for (float speed : { 1.0f, -1.0f, 2.0f, 0.5f, 1.5f })
+    {
+        ideath::FeedbackBuffer fb;
+        fb.prepare(kSampleRate, 1.0f);
+        fb.setFeedback(1.0f);
+        fb.setMix(1.0f);
+        recordNoise(fb, kSeamLoop);
+
+        fb.setSpeed(speed);
+        fb.overdub();
+        const int pass = static_cast<int>(kSeamPlayable / std::fabs(speed));
+        std::vector<float> first(static_cast<size_t>(pass));
+        for (float& v : first)
+            v = fb.process(0.0f);
+
+        int mismatches = 0;
+        for (int i = 0; i < 441000; ++i)
+            if (fb.process(0.0f) != first[static_cast<size_t>(i % pass)])
+                ++mismatches;
+        INFO("speed " << speed);
+        REQUIRE(mismatches == 0);
+    }
+}
+
+TEST_CASE("FeedbackBuffer: overdub feedback scales the whole loop once per pass", "[feedbackbuffer]")
+{
+    // Feedback 0.5 and no input: after one overdub pass the loop plays at
+    // exactly half its level at every position (halving is exact in float).
+    // At speed 0.5 the head is on each cell twice and still scales it once.
+    for (float speed : { 1.0f, -1.0f, 0.5f })
+    {
+        ideath::FeedbackBuffer fb;
+        fb.prepare(kSampleRate, 1.0f);
+        fb.setFeedback(0.5f);
+        fb.setMix(1.0f);
+        recordNoise(fb, kSeamLoop);
+        const std::vector<float> before = playPass(fb);
+
+        fb.setSpeed(speed);
+        fb.overdub();
+        for (int i = 0; i < static_cast<int>(kSeamPlayable / std::fabs(speed)); ++i)
+            fb.process(0.0f);
+        fb.stop();
+        const std::vector<float> after = playPass(fb);
+
+        int mismatches = 0;
+        for (size_t i = 0; i < before.size(); ++i)
+            if (after[i] != 0.5f * before[i])
+                ++mismatches;
+        INFO("speed " << speed);
+        REQUIRE(mismatches == 0);
+    }
+}
+
+TEST_CASE("FeedbackBuffer: a layer overdubbed across the seam plays back as it went in", "[feedbackbuffer]")
+{
+    // Overdub one pass of a cosine onto a silent loop.  Its period, 978
+    // samples (45 Hz), goes 10 times into the playable length, so the layer
+    // itself is continuous over the wrap and the played loop must equal it
+    // everywhere, up to kSeamRounding.  Written to the head alone, the layer
+    // was scaled by sin in the seam and missing at position 0: a step of its
+    // full 0.5 there.
+    ideath::FeedbackBuffer fb;
+    fb.prepare(kSampleRate, 1.0f);
+    fb.setFeedback(1.0f);
+    fb.setMix(1.0f);
+    fb.record();
+    for (int i = 0; i < kSeamLoop; ++i)
+        fb.process(0.0f);
+    fb.stop();
+
+    const float w = 2.0f * 3.14159265f / 978.0f;
+    std::vector<float> layer(static_cast<size_t>(kSeamPlayable));
+    for (size_t i = 0; i < layer.size(); ++i)
+        layer[i] = 0.5f * std::cos(w * static_cast<float>(i % 978));
+
+    fb.overdub();
+    for (float x : layer)
+        fb.process(x);
+    fb.stop();
+
+    const std::vector<float> out = playPass(fb);
+    float worst = 0.0f;
+    for (size_t i = 0; i < out.size(); ++i)
+        worst = std::max(worst, std::fabs(out[i] - layer[i]));
+    REQUIRE(worst <= kSeamRounding);
+}
+
+TEST_CASE("FeedbackBuffer: overdub below unity speed adds the input once per pass", "[feedbackbuffer]")
+{
+    // At speed 0.5 the head writes each cell twice.  A constant input over
+    // one pass onto a silent loop is one layer of it, not two, also when
+    // the crossfade is set again (unchanged) every sample.
+    ideath::FeedbackBuffer fb;
+    fb.prepare(kSampleRate, 1.0f);
+    fb.setFeedback(1.0f);
+    fb.setMix(1.0f);
+    fb.record();
+    for (int i = 0; i < kSeamLoop; ++i)
+        fb.process(0.0f);
+    fb.stop();
+
+    fb.setSpeed(0.5f);
+    fb.overdub();
+    for (int i = 0; i < 2 * kSeamPlayable; ++i)
+    {
+        fb.setCrossfade(0.005f);
+        fb.process(0.25f);
+    }
+    fb.stop();
+
+    float worst = 0.0f;
+    for (float v : playPass(fb))
+        worst = std::max(worst, std::fabs(v - 0.25f));
+    REQUIRE(worst <= kSeamRounding);
+}
+
+TEST_CASE("FeedbackBuffer: an overdub pass counts once when the head stays on or returns to a cell", "[feedbackbuffer]")
+{
+    ideath::FeedbackBuffer fb;
+    fb.prepare(kSampleRate, 1.0f);
+    fb.setMix(1.0f);
+    fb.record();
+
+    SECTION("speed raised to 1 half-way through a cell")
+    {
+        // Positions 0 (speed 0.5) and 0.5 (speed 1) are both cell 0: one
+        // layer of the input, bit-exact on a silent loop at feedback 1.
+        for (int i = 0; i < 4; ++i)
+            fb.process(0.0f);
+        fb.stop();
+        fb.setFeedback(1.0f);
+        fb.setSpeed(0.5f);
+        fb.overdub();
+        fb.process(0.25f);
+        fb.setSpeed(1.0f);
+        fb.process(0.25f);
+        fb.stop();
+        fb.play();
+        REQUIRE(fb.process(0.0f) == 0.25f);
+    }
+
+    SECTION("one-sample loop at half speed")
+    {
+        // Two steps a pass, always on cell 0: two passes at feedback 0.5
+        // leave 0.5² of it.
+        fb.process(1.0f);
+        fb.stop();
+        fb.setFeedback(0.5f);
+        fb.setSpeed(0.5f);
+        fb.overdub();
+        for (int i = 0; i < 4; ++i)
+            fb.process(0.0f);
+        fb.stop();
+        fb.play();
+        REQUIRE(fb.process(0.0f) == 0.25f);
+    }
+}

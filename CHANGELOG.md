@@ -104,6 +104,19 @@ The format is based on Keep a Changelog, adapted for the project's current stage
 
 ### Fixed
 
+- `FeedbackBuffer` overdub: the loop no longer gets louder around the seam on
+  every pass (the crossfaded read was written back), a layer played across the
+  seam no longer drops out there with a click, and at fractional speeds the
+  loop no longer gets quieter and duller pass by pass (the interpolated read
+  was written back). The feedback now scales the stored samples once per pass.
+  Playback, and overdub outside the seam at whole-number speeds, are unchanged
+- `Reverb`: switching freeze on or off no longer clicks (30 ms glide, as in the
+  tank reverbs). The input is muted over the same 30 ms
+- `ModalResonator`: partials dropped with `setPartialCount` no longer come back
+  still ringing, and `reset()` restarts the excitation noise, so output repeats
+- `DelayLine`, `CombFilter`, `AllpassFilter`: `prepare()` at a new sample rate
+  keeps the delay time in seconds (10 ms became 4.6 ms from 44.1 to 96 kHz)
+- `DelayLine` header: the feedback range is ±0.999, as the code clamps it
 - `FMSynth`: `noteOn` on a sounding voice no longer clicks. Phases and velocity
   jumped at full level (a step of up to 0.84); now the old note fades out over
   1 ms and the new one starts like any other. Notes from silence are unchanged

@@ -1011,3 +1011,54 @@ TEST_CASE("ModalResonator: works without prepare (44.1 kHz default)", "[modal]")
     }
     REQUIRE(peak > 0.0f);
 }
+
+TEST_CASE("ModalResonator: partials that come back are silent until the next strike", "[modal]")
+{
+    // Strike 8 partials, drop to 1 mid-ring, go back to 8 a second later.
+    // The seven were held in reset meanwhile, so the output is that of a
+    // twin left at 1 partial.  They add only the biquad's 1e−25 offset
+    // through the poles' DC gain (≈ 1/ω² ≤ 1e3) and Q (≤ 5e3): < 1e−17
+    // each.  1e−12 (−240 dBFS) is above that and 12 decades below the peak
+    // of 1.75 the frozen partials used to come back with.
+    ModalResonator m;
+    ModalResonator twin;
+    for (ModalResonator* p : { &m, &twin })
+    {
+        p->prepare(kSR);
+        p->setPartialCount(8);
+        for (int i = 0; i < 8; ++i)
+            p->setPartialDecay(i, 5.0f);
+        strikeAndCapture(*p, 1.0f, 2000);
+        p->setPartialCount(1);
+        for (int i = 0; i < 44100; ++i)
+            p->process();
+    }
+    m.setPartialCount(8);
+    float worst = 0.0f;
+    for (int i = 0; i < 44100; ++i)
+        worst = std::max(worst, std::fabs(m.process() - twin.process()));
+    REQUIRE(worst < 1e-12f);
+
+    // The next strike rings all eight again.
+    const float eight = rms(strikeAndCapture(m, 1.0f, 4410));
+    const float one = rms(strikeAndCapture(twin, 1.0f, 4410));
+    // Equal-level partials at different frequencies add in power: √8 = 2.8
+    // times one of them; 2 leaves 3 dB for the noise burst's own spectrum.
+    REQUIRE(eight > 2.0f * one);
+}
+
+TEST_CASE("ModalResonator: reset() makes the output repeat", "[modal]")
+{
+    // The excitation noise restarts with the partials, so the same strikes
+    // give the same samples: after reset(), and in a new instance.
+    ModalResonator m;
+    m.prepare(kSR);
+    std::vector<float> first = strikeAndCapture(m, 0.8f, 4410);
+    const std::vector<float> second = strikeAndCapture(m, 0.8f, 4410);
+    m.reset();
+    REQUIRE(strikeAndCapture(m, 0.8f, 4410) == first);
+    REQUIRE(strikeAndCapture(m, 0.8f, 4410) == second);
+
+    m.prepare(kSR);
+    REQUIRE(strikeAndCapture(m, 0.8f, 4410) == first);
+}

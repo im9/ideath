@@ -1,7 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/Reverb.h>
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <initializer_list>
 
 using Catch::Matchers::WithinAbs;
 
@@ -367,9 +370,11 @@ TEST_CASE("Reverb: input during freeze does not enter the held tail", "[reverb]"
 {
     // Canonical Freeverb mutes the comb input while frozen (gain = 0) —
     // the combs then run at fb = 1 with nothing added, so the held tail is
-    // exactly what was captured at engagement.  With mix = 1 the dry term
+    // exactly what was captured.  The mute glides in with the freeze, so
+    // both get the same input until the ramp is over (one sample of margin
+    // for its rounding).  With mix = 1 the dry term
     // is input × 0 = 0 exactly, so the output of a reverb that keeps
-    // receiving input after freeze must be bit-identical to one fed
+    // receiving input after that must be bit-identical to one fed
     // silence.  Any difference means input leaks into the lossless loop,
     // where it accumulates without bound.
     ideath::Reverb held;
@@ -396,6 +401,13 @@ TEST_CASE("Reverb: input during freeze does not enter the held tail", "[reverb]"
     }
     held.setFreeze(true);
     fed.setFreeze(true);
+    const int ramp = static_cast<int>(
+        std::ceil(ideath::Reverb::kFreezeRampSec * kSampleRate)) + 1;
+    for (int i = 0; i < ramp; ++i, ++t)
+    {
+        held.process(stim(t));
+        fed.process(stim(t));
+    }
 
     int mismatches = 0;
     for (int i = 0; i < 44100 * 2; ++i, ++t)
@@ -407,4 +419,127 @@ TEST_CASE("Reverb: input during freeze does not enter the held tail", "[reverb]"
     }
     INFO("samples where fed output differs from held: " << mismatches);
     REQUIRE(mismatches == 0);
+}
+
+TEST_CASE("Reverb: freeze press and release do not click", "[reverb]")
+{
+    // A 55 Hz tone (A1) rings in the reverb; the second difference
+    // d²y = y[n] − 2y[n−1] + y[n−2], relative to the loudest sample of the
+    // same window, separates its slow motion from a step.  With amplitude 1
+    // and ω = 2π·55/44100, a tone under a linear ramp of N = 1323 samples
+    // (30 ms) has
+    //   |d²y| ≤ ω² + 2ω/N + 1/N = 6.1e−5 + 1.2e−5 + 7.6e−4 = 8.3e−4
+    // (the tone's own curvature, the ramp's slope on the tone's, the corner
+    // at each end of the ramp).  The combs and allpasses repeat those
+    // corners at different times, so one instant sees one of them.  An
+    // instant switch writes a step of a good part of the level: 1.2e−2 to
+    // 1.9e−2 here.  The window (200 ms) covers the ramp and four passes of
+    // the longest comb (37 ms), where a step in the loop comes back out.
+    const double w = 2.0 * 3.14159265358979 * 55.0 / kSampleRate;
+    const double n = ideath::Reverb::kFreezeRampSec * kSampleRate;
+    const double bound = w * w + 2.0 * w / n + 1.0 / n;
+    const int win = 8820;
+
+    for (float damp : { 0.0f, 0.3f, 1.0f })
+        for (bool keepInput : { true, false })
+        {
+            ideath::Reverb rev;
+            rev.prepare(kSampleRate);
+            rev.setSize(0.8f);
+            rev.setDamp(damp);
+            rev.setMix(1.0f);
+
+            int t = 0;
+            auto tone = [&](double gain) {
+                return static_cast<float>(0.5 * gain * std::sin(w * t++));
+            };
+            for (int i = 0; i < 88200; ++i)
+                rev.process(tone(1.0));
+            if (!keepInput) // fade the tone out over 0.3 s: no step of its own
+                for (int i = 0; i < 13230; ++i)
+                    rev.process(tone(1.0 - i / 13230.0));
+
+            auto curvature = [&]() {
+                double y1[2] = {}, y2[2] = {}, worst = 0.0, peak = 0.0;
+                for (int i = 0; i < win; ++i)
+                {
+                    auto [l, r] = rev.process(keepInput ? tone(1.0) : 0.0f);
+                    const double y[2] = { l, r };
+                    for (int c = 0; c < 2; ++c)
+                    {
+                        if (i >= 2)
+                            worst = std::max(worst, std::fabs(y[c] - 2.0 * y1[c] + y2[c]));
+                        peak = std::max(peak, std::fabs(y[c]));
+                        y2[c] = y1[c];
+                        y1[c] = y[c];
+                    }
+                }
+                return worst / peak;
+            };
+            INFO("damp " << damp << (keepInput ? ", input on" : ", tail only"));
+            REQUIRE(curvature() < bound); // the tone alone
+            rev.setFreeze(true);
+            REQUIRE(curvature() < bound);
+            rev.setFreeze(false);
+            REQUIRE(curvature() < bound);
+        }
+}
+
+TEST_CASE("Reverb: frozen tail holds its level for 10 s", "[reverb][stability]")
+{
+    // Once the ramp and one pass of the longest comb (37 ms) are over every
+    // comb repeats its buffer, so 1 s blocks differ only by the partial
+    // period at their edge: L / N = 1640 / 44100 ≈ 3.7 % of the energy (see
+    // "freeze holds reverb tail").  5 % leaves ~1 % for float rounding.
+    ideath::Reverb rev;
+    rev.prepare(kSampleRate);
+    rev.setSize(1.0f);
+    rev.setDamp(1.0f);
+    rev.setMix(1.0f);
+    uint32_t state = 0x12345678u;
+    for (int i = 0; i < 44100; ++i)
+    {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        rev.process(static_cast<float>(state) / 2147483648.0f - 1.0f);
+    }
+    rev.setFreeze(true);
+    for (int i = 0; i < 4410; ++i)
+        rev.process(0.0f);
+
+    double first = 0.0;
+    for (int block = 0; block < 10; ++block)
+    {
+        double energy = 0.0;
+        for (int i = 0; i < 44100; ++i)
+        {
+            auto [l, r] = rev.process(0.0f);
+            energy += static_cast<double>(l) * l + static_cast<double>(r) * r;
+        }
+        if (block == 0)
+            first = energy;
+        INFO("block " << block << ": " << energy / first);
+        REQUIRE(energy > 0.0);
+        REQUIRE(energy >= 0.95 * first);
+        REQUIRE(energy <= 1.05 * first);
+    }
+}
+
+TEST_CASE("Reverb: reset() while frozen stays frozen", "[reverb]")
+{
+    // reset() empties the combs and puts the ramp at its end, so the input
+    // is muted from the first sample: only the 1e−25 anti-denormal offset
+    // circulates (1e−9: see "reset clears all state").
+    ideath::Reverb rev;
+    rev.prepare(kSampleRate);
+    rev.setMix(1.0f);
+    rev.setFreeze(true);
+    rev.reset();
+    for (int i = 0; i < 4410; ++i)
+    {
+        auto [l, r] = rev.process(0.5f);
+        REQUIRE(std::fabs(l) < 1e-9f);
+        REQUIRE(std::fabs(r) < 1e-9f);
+    }
 }

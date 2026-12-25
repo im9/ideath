@@ -45,6 +45,7 @@ void ModalResonator::prepare(float sampleRate)
 void ModalResonator::reset()
 {
     excEnv_.reset();
+    excNoise_.reset(); // the same strikes give the same output again
     for (int i = 0; i < kMaxPartials; ++i)
         partial_[i].reset();
 }
@@ -66,7 +67,12 @@ void ModalResonator::setFundamental(float hz)
 
 void ModalResonator::setPartialCount(int n)
 {
-    partialCount_ = std::clamp(n, 1, kMaxPartials);
+    const int count = std::clamp(n, 1, kMaxPartials);
+    // process() skips the partials above the count; left as they are, they
+    // would stand still mid-ring and sound again when the count is raised.
+    for (int i = count; i < partialCount_; ++i)
+        partial_[i].reset();
+    partialCount_ = count;
 }
 
 void ModalResonator::setPartialRatio(int idx, float ratio)

@@ -362,6 +362,11 @@ than comparing cross-host.
   front of the octave-up pitch shifters (one per channel) plus the
   direct/shifted feedback blend; the true-Schroeder allpass form adds one
   multiply per stage. Within the 20 % regression threshold.
+- `Reverb`, `FeedbackBuffer`, `ModalResonator`, `DelayLine`, `CombFilter`
+  re-checked 2026-12-25 after the freeze glide, overdub, partial-count and
+  prepare() fixes (main and branch alternated, three runs each): the table
+  rows stand, all within run-to-run noise.  Not in the bench: frozen Reverb
+  17.9 → 17.9 ns/sample, FeedbackBuffer overdub 9.5 → 9.7.
 - `HallReverb` / `ShimmerReverb` / `TapeDelay` re-measured 2026-10-29 on the
   same Apple M2 Max host (cross-check: unchanged `Reverb::process` = 21.45
   ns/sample vs. 22.19 in the table; 20.22 on the final run). Both reverbs

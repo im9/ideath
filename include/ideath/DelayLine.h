@@ -17,10 +17,12 @@ public:
     void prepare(float sampleRate, float maxDelaySec = 1.0f);
     void reset();
 
-    /// Set delay time in seconds (clamped to [0, maxDelay]).
+    /// Set delay time in seconds (clamped to [0, maxDelay]).  Kept in
+    /// seconds across prepare().
     void setDelay(float delaySec);
 
-    /// Set feedback amount (clamped to [-1, 1]).
+    /// Set feedback amount (clamped to [-0.999, 0.999], so the echoes
+    /// always decay).
     void setFeedback(float feedback);
 
     /// Set dry/wet mix (0 = fully dry, 1 = fully wet).
@@ -39,6 +41,7 @@ private:
     std::vector<float> buffer_;
     int writePos_ = 0;
     int bufferSize_ = 0;
+    float delaySec_ = 0.0f; // as asked, kept across prepare()
     float delaySamples_ = 0.0f;
     float maxDelaySamples_ = 0.0f;
     float feedback_ = 0.0f;

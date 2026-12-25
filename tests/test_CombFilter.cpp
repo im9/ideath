@@ -263,3 +263,34 @@ TEST_CASE("CombFilter: a default-constructed instance runs as one prepared at 44
         REQUIRE(run(a) == run(b));
     }
 }
+
+TEST_CASE("CombFilter: prepare() at a new rate keeps the delay time", "[comb]")
+{
+    // 10 ms set at 44.1 kHz and then prepare(96 kHz) gives the same instance
+    // as prepare(96 kHz) followed by the same setting: the time is kept in
+    // seconds and turned into samples for the rate (the same arithmetic on
+    // the same value, so bit for bit).  Before, the 441 samples stayed and
+    // the delay was 4.6 ms.
+    auto configure = [](ideath::CombFilter& p) { p.setDelay(0.01f); p.setFeedback(0.6f); p.setMix(0.5f); p.setDamp(0.3f); };
+    ideath::CombFilter a;
+    ideath::CombFilter b;
+    a.prepare(44100.0f);
+    configure(a);
+    a.prepare(96000.0f);
+    b.prepare(96000.0f);
+    configure(b);
+    // 960 samples; 1 is the integer truncation / float rounding at most.
+    REQUIRE(std::fabs(static_cast<float>(a.getDelaySamples()) - 960.0f) <= 1.0f);
+    REQUIRE(a.getDelaySamples() == b.getDelaySamples());
+    for (int i = 0; i < 8192; ++i)
+    {
+        const float x = 0.5f * std::sin(0.03f * static_cast<float>(i));
+        REQUIRE(a.process(x) == b.process(x));
+    }
+
+    // A buffer too short for the time only limits it while it is in use.
+    a.prepare(96000.0f, 0.005f);
+    REQUIRE(static_cast<float>(a.getDelaySamples()) <= 0.005f * 96000.0f);
+    a.prepare(96000.0f, 0.1f);
+    REQUIRE(a.getDelaySamples() == b.getDelaySamples());
+}

@@ -14,8 +14,7 @@ void DelayLine::prepare(float sampleRate, float maxDelaySec)
     maxDelaySamples_ = detail::bufferSamples(maxDelaySec, sampleRate_);
     bufferSize_ = static_cast<int>(maxDelaySamples_) + 2; // +2 for interpolation headroom
     buffer_.resize(static_cast<size_t>(bufferSize_), 0.0f);
-    // A delay set for a longer buffer would read outside this one.
-    delaySamples_ = std::min(delaySamples_, maxDelaySamples_);
+    setDelay(delaySec_); // kept in seconds, clamped to this buffer
     reset();
 }
 
@@ -28,6 +27,7 @@ void DelayLine::reset()
 void DelayLine::setDelay(float delaySec)
 {
     if (std::isnan(delaySec)) return;
+    delaySec_ = delaySec;
     delaySamples_ = std::clamp(delaySec * sampleRate_, 0.0f, maxDelaySamples_);
 }
 

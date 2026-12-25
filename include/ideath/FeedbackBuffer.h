@@ -21,6 +21,9 @@ public:
     void reset();
 
     /// Set feedback amount for overdub (0 = replace, 1 = full mix). Clamped to [0, 1].
+    /// Scales each stored sample the head stops on once per pass; at 1 with
+    /// no input the loop keeps its level, the seam included.  Above speed ±1
+    /// the head skips samples, and those keep what they held.
     void setFeedback(float feedback);
 
     /// Set dry/wet mix (0 = fully dry, 1 = fully wet). Clamped to [0, 1].
@@ -56,6 +59,11 @@ public:
 private:
     float readSample(int pos) const;
     float readInterpolated(double pos) const;
+    void writeOverdub(int pos, float input);
+    bool crossfadeActive() const
+    {
+        return crossfadeSamples_ > 0 && loopLength_ > crossfadeSamples_ * 2;
+    }
     int effectiveLength() const;
     double startPosition() const;            // where play() / overdub() begin
     double wrapPosition(double pos) const;   // into [0, effectiveLength)
@@ -79,6 +87,11 @@ private:
     int writePos_ = 0;
     double readPos_ = 0.0;
     int loopLength_ = 0;
+    // The cell the overdub head is on (−1: it has just moved) and what it held, with
+    // its tail partner inside the seam, before the head reached it.
+    int overdubPos_ = -1;
+    float overdubHead_ = 0.0f;
+    float overdubTail_ = 0.0f;
     int crossfadeSamples_ = 0;
     float crossfadeSec_ = 0.005f; // as asked, kept across prepare()
     Mode mode_ = Mode::Stopped;
