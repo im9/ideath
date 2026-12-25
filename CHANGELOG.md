@@ -134,6 +134,15 @@ The format is based on Keep a Changelog, adapted for the project's current stage
   sine), and `isCarrier` no longer counts 20 modulators as carriers.
   Documentation corrected: ratio 0–32, PM sensitivity ±0.5 rad of phase (not
   ±100 cents), output ±0.85, ±1.7 with full LFO AM (not ±1.5)
+- REPL servers: an idle TCP client no longer blocks the other clients or
+  `quit`, nor does a viewer that never finishes its WebSocket handshake. A slow
+  viewer misses whole frames instead of getting a cut one and being
+  disconnected, and one that leaves during its handshake no longer ends the
+  REPL (SIGPIPE). The handshake's SHA-1 no longer needs macOS's CommonCrypto,
+  and the start-up text names a port only if it could be opened
+- REPL viewer server: the origin check compares the whole host name. It took any
+  origin that began like a local one, so a page on `localhost.example.com` could
+  read the audio stream
 - `FMSynth`: `noteOn` on a sounding voice no longer clicks. Phases and velocity
   jumped at full level (a step of up to 0.84); now the old note fades out over
   1 ms and the new one starts like any other. Notes from silence are unchanged
