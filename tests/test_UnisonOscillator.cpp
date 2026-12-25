@@ -426,6 +426,83 @@ TEST_CASE("UnisonOscillator: setDetune with an unchanged value every sample is b
     }
 }
 
+TEST_CASE("UnisonOscillator: setFrequency lands every change and ignores repeats", "[unison]")
+{
+    // `repeated` gets the frequency before every sample.  Two references, both
+    // compared bit for bit:
+    //  - one voice against a plain Oscillator, whose setter has no early
+    //    return (÷ √1 is exact): the value itself has to land;
+    //  - seven voices, with drift off and on, against a new instance that
+    //    only ever had this frequency: every voice has to follow.
+    // The changes include the next float above 220 Hz (a comparison with a
+    // tolerance would drop it) and a value above Nyquist.
+    const float freqs[] = { 220.0f, std::nextafter(220.0f, 221.0f), 331.0f, 30000.0f, 220.0f };
+
+    ideath::UnisonOscillator single;
+    ideath::Oscillator plain;
+    single.prepare(48000.0f);
+    plain.prepare(48000.0f);
+    for (float freq : freqs)
+    {
+        INFO("one voice, " << freq << " Hz");
+        plain.setFrequency(freq);
+        for (int i = 0; i < 2400; ++i)
+        {
+            single.setFrequency(freq);
+            REQUIRE(single.process(0.7f) == plain.process(0.7f));
+        }
+    }
+
+    for (float drift : { 0.0f, 6.0f })
+    {
+        auto setUp = [&](ideath::UnisonOscillator& u, float sampleRate) {
+            u.prepare(sampleRate);
+            u.setVoiceCount(7);
+            u.setDetune(23.0f);
+            u.setDriftAmount(drift);
+        };
+        ideath::UnisonOscillator repeated;
+        setUp(repeated, 48000.0f);
+        auto compare = [&](float freq, float sampleRate) {
+            INFO("drift " << drift << ", " << freq << " Hz at " << sampleRate);
+            ideath::UnisonOscillator fresh;
+            setUp(fresh, sampleRate);
+            fresh.setFrequency(freq);
+            fresh.reset();
+            repeated.setFrequency(freq);
+            repeated.reset(); // the same phases as `fresh`
+            for (int i = 0; i < 2400; ++i)
+            {
+                repeated.setFrequency(freq);
+                REQUIRE(repeated.process(0.7f) == fresh.process(0.7f));
+            }
+        };
+        for (float freq : freqs)
+            compare(freq, 48000.0f);
+        // At Nyquist, then a lower rate: the same request now clamps to the
+        // new Nyquist, so it is a change.
+        compare(24000.0f, 48000.0f);
+        repeated.prepare(32000.0f);
+        compare(24000.0f, 32000.0f);
+    }
+}
+
+TEST_CASE("UnisonOscillator: the default frequency sounds without being set", "[unison]")
+{
+    // 440 Hz at 44.1 kHz is the documented default, so an instance that was
+    // never prepared must play it, also when it is set explicitly (that is
+    // an unchanged value).  Same settings → the same samples, bit for bit.
+    ideath::UnisonOscillator prepared, untouched, set;
+    prepared.prepare(44100.0f);
+    set.setFrequency(440.0f);
+    for (int i = 0; i < 1000; ++i)
+    {
+        const float expected = prepared.process(1.0f);
+        REQUIRE(untouched.process(1.0f) == expected);
+        REQUIRE(set.process(1.0f) == expected);
+    }
+}
+
 TEST_CASE("UnisonOscillator: turning drift off restores the undrifted frequencies",
           "[unison][drift]")
 {
@@ -576,11 +653,49 @@ TEST_CASE("UnisonOscillator: prepare() at a new rate keeps the settings", "[unis
     }
 }
 
+TEST_CASE("UnisonOscillator: voices added under the largest drift leave nothing stuck",
+          "[unison][drift]")
+{
+    // A voice that joins mid-interval has its ratio line extended back to the
+    // interval's start, up to 31 times the change it makes in the last
+    // sample: at the largest drift that must still be a finite float.  Every
+    // position in the interval is tried; the fast LFO makes the change large.
+    // Back at 5 cents, each voice is within ±5 cents (sine × amount, 1e−3 for
+    // the ratio's rounding, as in the test below) after 0.1 s: ≈ 138
+    // intervals, of which each cuts what rounding left of the old ratio by
+    // 2^24, so ≤ 2^125 is gone after 7.
+    for (int pos = 1; pos <= ideath::UnisonOscillator::kDriftControlInterval; ++pos)
+    {
+        INFO("voices added after " << pos << " samples");
+        ideath::UnisonOscillator u;
+        u.prepare(kSampleRate);
+        u.setVoiceCount(2);
+        u.setFrequency(220.0f);
+        u.setDriftRate(100.0f);
+        u.setDriftAmount(1e38f);
+        for (int i = 0; i < pos; ++i)
+            u.process(1.0f);
+        u.setVoiceCount(ideath::UnisonOscillator::kMaxVoices);
+        for (int i = 0; i < 64; ++i)
+            REQUIRE(std::isfinite(u.process(1.0f)));
+        u.setDriftAmount(5.0f);
+        for (int i = 0; i < 4410; ++i)
+            u.process(1.0f);
+        for (int v = 0; v < ideath::UnisonOscillator::kMaxVoices; ++v)
+        {
+            INFO("voice " << v);
+            const float c = u.getVoiceDriftCents(v);
+            REQUIRE(std::isfinite(c));
+            REQUIRE(std::fabs(c) <= 5.0f + 1e-3f);
+        }
+    }
+}
+
 TEST_CASE("UnisonOscillator: huge drift or detune leaves nothing stuck", "[unison][drift]")
 {
     // A drift amount of 1e38 cents would make the ratio 2^(1e38 / 1200) =
     // inf and the interpolation step inf − inf = NaN, which every later
-    // interval carries on.  Amounts stop at kMaxCents (ratio ≤ 2^127).  Back
+    // interval carries on.  Amounts stop at kMaxCents (ratio ≤ 2^120).  Back
     // at 10 cents each voice's drift is within ±10 cents: the LFO is a sine
     // times the amount, and the lerp between two ratios within ±10 cents
     // stays within them (1e−3 cents for the float rounding of the ratio,

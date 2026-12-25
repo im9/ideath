@@ -4,7 +4,9 @@ namespace ideath {
 
 /// Wavetable oscillator with 128 harmonic tables and continuous morphing.
 /// Each table is generated via additive synthesis with increasing harmonic count.
-/// Table 0 = fundamental only, table 127 = up to 128 harmonics (band-limited).
+/// Table 0 = fundamental only, table 127 = 128 harmonics.
+/// The tables are not chosen by pitch: harmonics above Nyquist alias, from
+/// about sampleRate / 2 / (floor(127 · morph) + 2) Hz up.
 /// Designed for ambient/pad dual-oscillator architectures.
 ///
 /// The tables do not depend on the sample rate (table t holds harmonics

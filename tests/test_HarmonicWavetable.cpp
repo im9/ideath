@@ -217,18 +217,18 @@ TEST_CASE("HarmonicWavetable: produces nonzero output at all morph positions", "
     }
 }
 
-// --- Band-limiting: high morph at high freq doesn't alias ---
+// --- High morph at high frequency: bounded (it aliases; see the header) ---
 
-TEST_CASE("HarmonicWavetable: band-limited at high frequency", "[harmonic_wavetable]")
+TEST_CASE("HarmonicWavetable: output stays in range at high frequency", "[harmonic_wavetable]")
 {
-    // At 10kHz, harmonics above ~22kHz should be suppressed
     ideath::HarmonicWavetable hw;
     hw.prepare(kSampleRate);
     hw.setFrequency(10000.0f);
     hw.setMorphPosition(1.0f);
 
-    // At 10kHz, harmonics 3+ exceed Nyquist (22050 Hz) and are band-limited out.
-    // Tables are peak-normalized; linear interp is convex — output stays in [-1, 1].
+    // At 10 kHz harmonics 3+ exceed Nyquist (22050 Hz) and fold back; the
+    // tables are read the same way, so the range does not change.  Tables are
+    // peak-normalized; linear interp is convex — output stays in [-1, 1].
     // Float rounding margin: 1e-6.
     for (int i = 0; i < 44100; ++i)
     {
@@ -330,10 +330,11 @@ TEST_CASE("HarmonicWavetable: morph=0 and morph=1 boundary tables", "[harmonic_w
 
 // --- Extreme parameter combinations ---
 
-TEST_CASE("HarmonicWavetable: high freq + high morph (aliasing stress)", "[harmonic_wavetable]")
+TEST_CASE("HarmonicWavetable: stays in range at high freq + high morph", "[harmonic_wavetable]")
 {
     // Near-Nyquist frequency with maximum harmonic content.
-    // Band-limiting should suppress all harmonics above Nyquist.
+    // Harmonics 2+ fold back; the output is still a convex mix of table
+    // values within [-1, 1] (1e-6: float rounding).
     ideath::HarmonicWavetable hw;
     hw.prepare(kSampleRate);
     hw.setFrequency(15000.0f);

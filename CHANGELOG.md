@@ -9,6 +9,9 @@ The format is based on Keep a Changelog, adapted for the project's current stage
 
 ### Changed
 
+- `UnisonOscillator::setFrequency` returns at once on an unchanged value (less
+  than half the cost for a caller that sets it every sample), and a
+  default-constructed instance plays the default 440 Hz without `prepare()`
 - `BowedString` rebuilt as a two-segment waveguide (bow splits the string into
   bridge and nut segments, Smith / STK bowed-string layout) with a bow-table
   junction. The old single loop applied the friction map once per period and
@@ -27,6 +30,7 @@ The format is based on Keep a Changelog, adapted for the project's current stage
 
 ### Added
 
+- REPL: `harmwt <morph> <freq>` plays `HarmonicWavetable`
 - `BowedString::minimumPressure()` (and a static overload taking sample rate,
   frequency, position, damping) — the Schelleng minimum pressure, from the
   linearised loop's characteristic equation
@@ -100,6 +104,9 @@ The format is based on Keep a Changelog, adapted for the project's current stage
 
 ### Fixed
 
+- `UnisonOscillator`: adding voices under an extreme drift (≈ 125 octaves) no
+  longer leaves NaN in the drift state; drift and detune offsets now stop at
+  120 octaves (was 127)
 - `TapeDelay`: turning diffusion on in Offset mode no longer clicks on the
   right channel, and raising the delay or the stereo offset soon after no
   longer clicks or replays an earlier stretch on either: those reads reached a

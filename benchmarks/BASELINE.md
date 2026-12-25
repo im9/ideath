@@ -43,6 +43,7 @@ than comparing cross-host.
 | PolyBlep::process (event every 64 samples) ⁵ |  1.011 µs |      1.97 |
 | UnisonOscillator::process          |           9.179 µs |       17.93 |
 | UnisonOscillator::process (7 v drift, setDetune/sample) ³ | 19.449 µs | 37.99 |
+| UnisonOscillator::process (7 v, setFrequency/sample) ¹⁴ | 13.786 µs | 26.93 |
 | Noise::process                     |           1.610 µs |        3.14 |
 | LFO::process                       |           3.005 µs |        5.87 |
 | Portamento::process ¹¹             |           0.625 µs |        1.22 |
@@ -547,3 +548,10 @@ than comparing cross-host.
     33.4 → 36.7 (+10 %), ping-pong with diffusion 40.5 → 44.6 (+10 %), Offset
     without diffusion 23.7 → 23.6.  `TapeDelay::process` without diffusion is
     unchanged in the bench (10.80 → 10.81 µs).
+- ¹⁴ `UnisonOscillator` with an unchanged frequency set every sample, added
+  2026-12-25 with the early return in `setFrequency`, same Apple M2 Max host.
+  The bench built before and after the change, run alternately three times
+  each, 100 samples per case, medians: 29.98 → 13.79 µs, 58.6 → 26.9 ns/sample
+  (−54 %, one `pow` per voice skipped).  The other two rows move less than
+  their spread between runs (9.87 → 10.15 µs and 19.71 → 19.91 µs) and keep
+  their values.
