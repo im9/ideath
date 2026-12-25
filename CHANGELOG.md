@@ -117,6 +117,22 @@ The format is based on Keep a Changelog, adapted for the project's current stage
 - `DelayLine`, `CombFilter`, `AllpassFilter`: `prepare()` at a new sample rate
   keeps the delay time in seconds (10 ms became 4.6 ms from 44.1 to 96 kHz)
 - `DelayLine` header: the feedback range is ±0.999, as the code clamps it
+- `AdsrEnvelope` with a curve: a `noteOff` or `noteOn` during the attack, and a
+  second one during a release or retrigger fade, no longer jump the output (by
+  up to 0.25 at curve ±1). At curve < 0 releases and fades run down to
+  their thresholds instead of being cut off above them (by up to 0.003 and
+  0.03), so `isActive()` holds up to twice as long there. Curve 0 is
+  bit-identical
+- `FunctionGenerator`: a cycling generator starts again after `reset()` and
+  `prepare()`; it stayed at 0 for good
+- `LFO`: the phase runs in double. In float it stalled at 0.001 Hz, ran
+  3.5 % fast at 0.01 Hz and drifted by 0.02 cycles a minute at 5 Hz.
+  Quantize no longer samples twice when the phase wraps to exactly 0
+- `BandlimitedNoise`: seed 0 no longer sticks at −1; it plays as `Noise(0)`
+- `DXFMSynth`: `prepare()` keeps the LFO shape and rate (it went back to a 5 Hz
+  sine), and `isCarrier` no longer counts 20 modulators as carriers.
+  Documentation corrected: ratio 0–32, PM sensitivity ±0.5 rad of phase (not
+  ±100 cents), output ±0.85, ±1.7 with full LFO AM (not ±1.5)
 - `FMSynth`: `noteOn` on a sounding voice no longer clicks. Phases and velocity
   jumped at full level (a step of up to 0.84); now the old note fades out over
   1 ms and the new one starts like any other. Notes from silence are unchanged

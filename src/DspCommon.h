@@ -63,6 +63,13 @@ inline uint32_t xorshift32(uint32_t& state)
     return state;
 }
 
+// Start state for a noise seed: the seed, or for 0, which xorshift32 cannot
+// leave (a stuck output of −1), 2^32 · (golden ratio − 1).
+inline uint32_t noiseStartState(uint32_t seed)
+{
+    return seed != 0u ? seed : 0x9E3779B9u;
+}
+
 // Next random value in [−1, 1] (white noise).
 inline float nextBipolar(uint32_t& state)
 {

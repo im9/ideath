@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 namespace ideath {
@@ -51,22 +52,30 @@ public:
 
     float process();
 
-    float getPhase() const { return phase_; }
+    /// Phase in [0, 1); 1 while a finished one-shot holds.
+    float getPhase() const
+    {
+        if (phase_ >= 1.0) return 1.0f;
+        return std::min(static_cast<float>(phase_), 0x1.fffffep-1f); // rounds up to 1 near the end
+    }
     bool isFinished() const { return finished_; }
 
 private:
     float sampleRate_ = 44100.0f;
-    float phase_ = 0.0f;
-    float phase2_ = 0.0f;        // second oscillator phase (for Shape)
+    // Phases run in double: near 1 a float phase moves in steps of 6e-8, more
+    // than the increment below 0.003 Hz.
+    double phase_ = 0.0;
+    double phase2_ = 0.0;        // second oscillator phase (for Shape)
     float rateHz_ = 0.0f; // kept so prepare() re-derives the increment
-    float phaseInc_ = 0.0f;
+    double phaseInc_ = 0.0;
     Waveform waveform_ = Waveform::Sine;
     Polarity polarity_ = Polarity::Bipolar;
     bool oneShot_ = false;
     bool finished_ = false;
     float holdValue_ = 0.0f;     // for S&H (legacy waveform path)
     float quantizeHold_ = 0.0f;  // S&H value used by Quantize parameter
-    float prevPhase_ = 0.0f;     // to detect phase wrap for S&H
+    double prevPhase_ = 0.0;     // to detect phase wrap for S&H
+    bool atStart_ = true;        // no step since reset() / trigger(): Quantize samples
     uint32_t noiseState_ = 0x12345678u; // for S&H random
 
     float shape_ = 0.0f;

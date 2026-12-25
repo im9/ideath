@@ -16,6 +16,7 @@ namespace ideath {
 class BandlimitedNoise
 {
 public:
+    /// Seed 0 is replaced as in `Noise` (constructor and reset()).
     explicit BandlimitedNoise(uint32_t seed = 0x12345678u);
 
     void prepare(float sampleRate);

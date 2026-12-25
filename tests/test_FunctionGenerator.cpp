@@ -581,3 +581,48 @@ TEST_CASE("FunctionGenerator: 10 s of cycle mode stays bounded and EOC-coherent"
     REQUIRE(eocCount >= 19);
     REQUIRE(eocCount <= 21);
 }
+
+TEST_CASE("FunctionGenerator: a cycling generator starts again after reset and prepare", "[fg][reset][cycle]")
+{
+    // cycle survives reset(), so the generator runs on as if cycle had just
+    // been switched on: bit-identical with a fresh one.
+    auto fresh = makeFG(kSampleRate, 0.01f, 0.02f, 0.5f, /*cycle=*/true);
+
+    auto reset = fresh;
+    for (int i = 0; i < 1000; ++i) reset.process();
+    reset.reset();
+
+    ideath::FunctionGenerator prepared; // settings first, prepare() last
+    prepared.setRise(0.01f);
+    prepared.setFall(0.02f);
+    prepared.setCurve(0.5f);
+    prepared.setCycle(true);
+    prepared.prepare(kSampleRate);
+
+    for (int i = 0; i < 5000; ++i)
+    {
+        const float x = fresh.process();
+        REQUIRE(reset.process() == x);
+        REQUIRE(prepared.process() == x);
+    }
+
+    // With cycle off, reset() still leaves it idle.
+    reset.setCycle(false);
+    reset.reset();
+    REQUIRE_FALSE(reset.isActive());
+    REQUIRE(reset.process() == 0.0f);
+}
+
+TEST_CASE("FunctionGenerator: cycle switched off right after reset stays idle", "[fg][reset][cycle]")
+{
+    // No sample was processed in between, so no cycle has begun: nothing
+    // may sound without a trigger().
+    auto fg = makeFG(kSampleRate, 0.01f, 0.02f, 0.0f, /*cycle=*/true);
+    for (int i = 0; i < 1000; ++i) fg.process();
+    fg.reset();
+    fg.setCycle(false);
+    REQUIRE_FALSE(fg.isActive());
+    for (int i = 0; i < 2000; ++i) // a cycle is 1323 samples
+        REQUIRE(fg.process() == 0.0f);
+    REQUIRE_FALSE(fg.consumeEoc());
+}

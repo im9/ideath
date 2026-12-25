@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/LFO.h>
 #include <algorithm>
@@ -642,4 +643,54 @@ TEST_CASE("LFO: rate survives prepare at a new rate", "[lfo]")
         const float x = a.process(), y = b.process();
         REQUIRE(std::memcmp(&x, &y, sizeof x) == 0);
     }
+}
+
+TEST_CASE("LFO: very low rates keep time", "[lfo][stability]")
+{
+    // 1000 s, one cycle at 0.001 Hz, against n·rate/sr.  In float the
+    // increment there (2.3e-8) is under half the spacing of a phase above
+    // 0.5 (6e-8): it stalled at 0.5.  In double n additions round by at most
+    // n·2^-53 = 5e-9, and getPhase() rounds to a float below 1 (2^-24 = 6e-8).
+    const float rate = GENERATE(0.0003f, 0.001f, 0.01f, 5.0f);
+    constexpr double kPhaseTol = 6.6e-8;
+    // The output is (sin φ + sin 3φ)/2 (Shape 1 mixes in 3:1 half and half);
+    // each sine's argument: phase rounding 2π·3e-8, 2π as a float 1.7e-7,
+    // product 2.4e-7, sinf 6e-8, then two more roundings: < 1e-6.
+    constexpr double kOutTol = 1e-6;
+    ideath::LFO lfo;
+    lfo.prepare(kSampleRate);
+    lfo.setRate(rate);
+    lfo.setShape(1.0f);
+
+    constexpr int kQuarter = 11025000; // 250 s
+    bool inRange = true;
+    for (int q = 1; q <= 4; ++q)
+    {
+        float x = 0.0f;
+        for (int i = 0; i < kQuarter; ++i)
+        {
+            x = lfo.process();
+            inRange = inRange && lfo.getPhase() >= 0.0f && lfo.getPhase() < 1.0f;
+        }
+        const double phase = static_cast<double>(q) * kQuarter * rate / 44100.0;
+        const double error = lfo.getPhase() - phase;
+        INFO("rate " << rate << " Hz, after " << 250 * q << " s: phase " << lfo.getPhase());
+        CHECK(std::fabs(error - std::round(error)) <= kPhaseTol);
+        const double expected = 0.5 * (std::sin(2.0 * M_PI * phase) + std::sin(6.0 * M_PI * phase));
+        CHECK(std::fabs(x - expected) <= kOutTol);
+    }
+    CHECK(inRange);
+}
+
+TEST_CASE("LFO: Quantize samples once per cycle when the phase wraps to exactly 0", "[lfo]")
+{
+    // 750 Hz at 48 kHz is 1/64 cycle a sample, exact in binary: every wrap
+    // lands on phase 0, where the sine is 0, and that value is held.  A
+    // second sample one step later would hold sin(2π/64) = 0.098.
+    ideath::LFO lfo;
+    lfo.prepare(48000.0f);
+    lfo.setRate(750.0f);
+    lfo.setQuantize(1.0f);
+    for (int i = 0; i < 63; ++i) lfo.process();
+    for (int i = 0; i < 640; ++i) REQUIRE(lfo.process() == 0.0f);
 }

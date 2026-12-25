@@ -20,10 +20,10 @@ void FunctionGenerator::reset()
 {
     phase_ = 0.0f;
     currentValue_ = 0.0f;
+    // cycle_ is a setting and survives; process() starts the next cycle, so
+    // one switched off before then does not sound.
     stage_ = Stage::Idle;
     eocPending_ = false;
-    // cycle_ left at its user-set value: reset() is a state reset, not a
-    // configuration reset.  Tests rely on cycle_ surviving reset.
 }
 
 void FunctionGenerator::setRise(float seconds)
@@ -103,6 +103,8 @@ bool FunctionGenerator::consumeEoc()
 
 float FunctionGenerator::process()
 {
+    if (cycle_ && stage_ == Stage::Idle)
+        stage_ = Stage::Rise; // phase_ is 0 when idle
     switch (stage_)
     {
         case Stage::Idle:

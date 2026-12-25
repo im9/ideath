@@ -218,3 +218,20 @@ TEST_CASE("BandlimitedNoise: LP settling from zero initial state", "[bnoise]")
     // the log-mapping.
     REQUIRE_THAT(rms, WithinAbs(0.0864f, 0.013f));
 }
+
+TEST_CASE("BandlimitedNoise: seed 0 does not lock the generator", "[bnoise]")
+{
+    // xorshift32 maps state 0 to 0, a constant −1.  Seed 0 starts from the
+    // state Noise uses for it, so bandwidth 1 matches Noise(0) bit for bit,
+    // from the constructor and from reset(0).
+    ideath::Noise noise(0u);
+    ideath::BandlimitedNoise constructed(0u), reset(7u);
+    reset.reset(0u);
+    REQUIRE(constructed.getState() != 0u);
+    for (int i = 0; i < 1000; ++i)
+    {
+        const float x = noise.process();
+        REQUIRE(constructed.process() == x);
+        REQUIRE(reset.process() == x);
+    }
+}

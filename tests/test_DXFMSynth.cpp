@@ -507,40 +507,40 @@ TEST_CASE("DXFMSynth: velocity sensitivity scales output", "[sixop]")
 // Output bound
 // ---------------------------------------------------------------------------
 
-TEST_CASE("DXFMSynth: output stays within ±1.5 under worst-case stack", "[sixop]")
+TEST_CASE("DXFMSynth: output stays within ±0.85, ±1.7 with full AM", "[sixop]")
 {
-    // Worst-case driver: algorithm 32 (additive, 6 carriers), every op at
-    // level 1 with high feedback on op[0].  Carrier-count normalization
-    // (output / 6 × 0.85) keeps the sum bounded near ±1 even with feedback
-    // pumping the loop.  ±1.5 headroom covers transient overshoot during
-    // feedback growth.
-    DXFMSynth fm;
-    fm.prepare(kSampleRate);
-    fm.setAlgorithm(31);
-    for (int op = 0; op < DXFMSynth::kNumOperators; ++op)
-    {
-        fm.setLevel(op, 1.0f);
-        fm.setRatio(op, 1.0f + static_cast<float>(op) * 0.3f); // various
-        fm.setDetune(op, 0.0f);
-        fm.setFeedback(op, 1.0f); // max — only op[0] (FB op in alg 32) responds
-        fm.setAttack(op, 0.001f);
-        fm.setDecay(op, 0.001f);
-        fm.setSustain(op, 1.0f);
-        fm.setRelease(op, 0.1f);
-        fm.setVelocitySensitivity(op, 0.0f);
-        fm.setPMSensitivity(op, 0.0f);
-        fm.setAMSensitivity(op, 0.0f);
-    }
-    fm.setLFODepth(0.0f);
-    fm.noteOn(440.0f, 1.0f);
-
-    constexpr int N = 44100;
-    for (int i = 0; i < N; ++i)
-    {
-        float s = fm.process();
-        REQUIRE(s >= -1.5f);
-        REQUIRE(s <= 1.5f);
-    }
+    // out = 0.85 × the mean of the carriers, each sin × envelope × level ×
+    // velocity factor (all ≤ 1) × AM factor ≤ 1 + depth·sensitivity ≤ 2, for
+    // any algorithm and feedback.  Six roundings of 2^-24 on top.
+    const float am = GENERATE(0.0f, 1.0f);
+    const float bound = 0.85f * (1.0f + am) * (1.0f + 6.0f * 5.97e-8f);
+    for (int algo = 0; algo < DXFMSynth::kNumAlgorithms; ++algo)
+        for (float feedback : { 0.0f, 1.0f })
+        {
+            DXFMSynth fm;
+            fm.prepare(kSampleRate);
+            fm.setAlgorithm(algo);
+            for (int op = 0; op < DXFMSynth::kNumOperators; ++op)
+            {
+                fm.setLevel(op, 1.0f);
+                fm.setFeedback(op, feedback);
+                fm.setAttack(op, 0.001f);
+                fm.setSustain(op, 1.0f);
+                fm.setAMSensitivity(op, am);
+            }
+            fm.setLFOShape(DXFMSynth::LFOShape::Square);
+            fm.setLFODepth(1.0f);
+            fm.noteOn(440.0f, 1.0f);
+            float peak = 0.0f;
+            for (int i = 0; i < 22050; ++i)
+                peak = std::max(peak, std::fabs(fm.process()));
+            INFO("algorithm " << algo + 1 << ", feedback " << feedback << ", AM " << am);
+            CHECK(peak <= bound);
+            // Algorithm 32 without feedback: six sines in phase reach the
+            // bound; a sample lies within half a step of the crest, which
+            // costs at most (π·440/44100)²/2 = 4.9e-4.
+            if (algo == 31 && feedback == 0.0f) CHECK(peak >= bound * (1.0f - 5e-4f));
+        }
 }
 
 // ---------------------------------------------------------------------------
@@ -701,4 +701,97 @@ TEST_CASE("DXFMSynth: a retriggered note keeps its gate and envelope", "[sixop]"
     }
     if (gate == 500) CHECK(peak > 0.0f); // something was compared
     CHECK_FALSE(used.isActive());
+}
+
+TEST_CASE("DXFMSynth: isCarrier names the operators that are heard", "[sixop][algo]")
+{
+    // With every other level at 0 an operator is heard only if it goes to
+    // the output itself: a modulator's signal ends in a silent operator.
+    for (int algo = 0; algo < DXFMSynth::kNumAlgorithms; ++algo)
+        for (int op = 0; op < DXFMSynth::kNumOperators; ++op)
+        {
+            DXFMSynth fm;
+            fm.prepare(kSampleRate);
+            fm.setAlgorithm(algo);
+            fm.setLevel(op, 1.0f);
+            fm.setAttack(op, 0.001f);
+            fm.noteOn(440.0f);
+            bool heard = false;
+            for (int i = 0; i < 200; ++i) heard = fm.process() != 0.0f || heard;
+            INFO("algorithm " << algo + 1 << ", op[" << op << "]");
+            CHECK(DXFMSynth::isCarrier(algo, op) == heard);
+        }
+}
+
+TEST_CASE("DXFMSynth: LFO settings survive prepare", "[sixop][lfo]")
+{
+    // Settings made before prepare(), or at another rate, play bit for bit
+    // like the same settings made after it.
+    const auto configure = [](DXFMSynth& fm) {
+        configurePureSine(fm);
+        fm.setLFOShape(DXFMSynth::LFOShape::Square);
+        fm.setLFORate(31.0f);
+        fm.setLFODepth(1.0f);
+        fm.setAMSensitivity(5, 1.0f);
+    };
+    DXFMSynth after, before, untouched;
+    after.prepare(48000.0f);
+    configure(after);
+    before.prepare(kSampleRate);
+    configure(before);
+    before.prepare(48000.0f);
+    untouched.prepare(48000.0f);
+    configurePureSine(untouched);
+    untouched.setLFODepth(1.0f);
+    untouched.setAMSensitivity(5, 1.0f);
+    DXFMSynth defaults = untouched;
+    defaults.setLFOShape(DXFMSynth::LFOShape::Sine);
+    defaults.setLFORate(5.0f); // what an untouched LFO runs at
+    for (auto* fm : { &after, &before, &untouched, &defaults }) fm->noteOn(440.0f);
+    for (int i = 0; i < 9600; ++i)
+    {
+        REQUIRE(before.process() == after.process());
+        REQUIRE(untouched.process() == defaults.process());
+    }
+}
+
+TEST_CASE("DXFMSynth: PM sensitivity is a phase offset of ±0.5 rad", "[sixop][lfo]")
+{
+    // At 0 Hz the first note's phase stays 0, so one of algorithm 32's six
+    // carriers puts out 0.85/6·sin(±0.5·sens·depth) on a square LFO.
+    // Tolerance: a few float roundings of a value < 0.07.
+    const float sens = GENERATE(0.5f, 1.0f);
+    const float depth = GENERATE(0.5f, 1.0f);
+    DXFMSynth fm;
+    fm.prepare(kSampleRate);
+    configurePureSine(fm);
+    fm.setLFOShape(DXFMSynth::LFOShape::Square);
+    fm.setLFORate(10.0f);
+    fm.setPMSensitivity(5, sens);
+    fm.setLFODepth(depth);
+    fm.noteOn(0.0f);
+    const float expected = 0.85f / 6.0f * std::sin(0.5f * sens * depth);
+    float x = 0.0f;
+    for (int i = 0; i < 1000; ++i) x = fm.process(); // first half of 4410
+    CHECK_THAT(x, WithinAbs(expected, 1e-7f));
+    for (int i = 0; i < 2000; ++i) x = fm.process(); // second half
+    CHECK_THAT(x, WithinAbs(-expected, 1e-7f));
+}
+
+TEST_CASE("DXFMSynth: ratio runs from 0 to 32", "[sixop]")
+{
+    const auto render = [](float freq, float ratio) {
+        DXFMSynth fm;
+        fm.prepare(kSampleRate);
+        configurePureSine(fm);
+        fm.setRatio(5, ratio);
+        fm.noteOn(freq);
+        std::vector<float> out(1000);
+        for (auto& x : out) x = fm.process();
+        return out;
+    };
+    // Powers of two scale the increment exactly, so these are bit-identical.
+    CHECK(render(440.0f, 0.25f) == render(110.0f, 1.0f));
+    CHECK(render(440.0f, 40.0f) == render(440.0f, 32.0f));
+    CHECK(render(440.0f, -1.0f) == std::vector<float>(1000, 0.0f)); // 0: phase stays 0
 }
