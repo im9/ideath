@@ -296,11 +296,10 @@ struct VoiceParams
     // WavetableBank (8 frames, crossfaded by `bankPosition` 0-7).  Presets:
     // 0 = harmonic frames (sine-like → saw, alternating-sign series so the
     // wrap at phase 0 is continuous), 1 = drawn frames (2048 samples of a
-    // phase-distorted sine, smooth → resonant).  `bankRequest` is bumped by
-    // every `bank` command; the engine rebuilds on the audio thread in
-    // bounded steps and the old bank keeps playing until the swap fade.
+    // phase-distorted sine, smooth → resonant).  Every `bank` command posts
+    // a BankBuild event; the engine rebuilds on the audio thread in bounded
+    // steps and the old bank keeps playing until the swap fade.
     int   bankPreset = 0;
-    int   bankRequest = 0;
     float bankPosition = 0.0f;
 
     // Table-source modulation (multiwt and bank, both read with readAt):
@@ -379,8 +378,6 @@ struct VoiceParams
     uint32_t granularSeed = 0x9E3779B9u;
 
     // Looper (FeedbackBuffer)
-    enum class LoopAction { None, Record, Stop, Play, Overdub, Off };
-    LoopAction loopAction = LoopAction::None;
     float loopFeedback = 0.8f;
     float loopMix = 1.0f;
 
@@ -406,13 +403,35 @@ struct SequencerState
     bool running = false;
 };
 
+/// What a command does once, as opposed to the settings it leaves behind.
+enum class TrackEvent : uint8_t
+{
+    Settings, ///< `staging` was published
+    NoteOn,
+    NoteOff,
+    Stop,
+    Sequence, ///< `seqStaging` was published
+    BankBuild,
+    LoopRecord,
+    LoopStop,
+    LoopPlay,
+    LoopOverdub,
+    LoopOff
+};
+
 struct SharedState
 {
     VoiceParams staging;
     std::atomic<bool> paramsReady{false};
-    std::atomic<int> noteOnCounter{0};
-    std::atomic<int> noteOffCounter{0};
-    std::atomic<bool> stopRequested{false};
+
+    // The events, in the order typed; the engine runs each of them once.
+    // eventCount counts every event ever posted, the engine keeps its own
+    // count of those it has run.  An event is posted after the settings
+    // or sequence it goes with are published.  Should a whole queue's worth arrive within
+    // one audio block, the oldest are overwritten.
+    static constexpr unsigned kEventQueueSize = 1024; // power of two
+    std::atomic<TrackEvent> events[kEventQueueSize] = {};
+    std::atomic<unsigned> eventCount{0};
 
     SequencerState seqStaging;
     std::atomic<bool> seqReady{false};
