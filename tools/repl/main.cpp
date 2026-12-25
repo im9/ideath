@@ -317,7 +317,7 @@ int main()
 
     // --- WebSocket server for viewer ---
     g_wsServer.setSampleRate(kSampleRate);
-    g_wsServer.start();
+    const bool wsListening = g_wsServer.start();
 
     // --- miniaudio setup ---
     ma_device_config config = ma_device_config_init(ma_device_type_playback);
@@ -345,7 +345,7 @@ int main()
     std::mutex cmdMutex;
 
     ideath::repl::TcpServer tcpServer(7777);
-    tcpServer.start([&](const std::string& line) {
+    const bool tcpListening = tcpServer.start([&](const std::string& line) {
         std::lock_guard<std::mutex> lock(cmdMutex);
         std::cout << "[tcp] " << line << std::endl;
         processLine(line);
@@ -353,8 +353,10 @@ int main()
 
     // --- REPL ---
     std::cout << "iDEATH REPL — type 'help' for commands, 'quit' to exit." << std::endl;
-    std::cout << "       TCP listening on 127.0.0.1:7777" << std::endl;
-    std::cout << "       WS  listening on 127.0.0.1:7778 (viewer)" << std::endl;
+    if (tcpListening)
+        std::cout << "       TCP listening on 127.0.0.1:7777" << std::endl;
+    if (wsListening)
+        std::cout << "       WS  listening on 127.0.0.1:7778 (viewer)" << std::endl;
     std::cout << "       8 tracks available (track 1-8)" << std::endl;
     std::cout << prompt() << std::flush;
 
@@ -368,17 +370,10 @@ int main()
         std::cout << prompt() << std::flush;
     }
 
-    const auto stopViews = [] {
-        stopView(g_scopeView);
-        stopView(g_spectrumView);
-    };
-    {
-        // Before the server, whose stop() can wait for a connected client.
-        std::lock_guard<std::mutex> lock(cmdMutex);
-        stopViews();
-    }
+    // The server first: until its thread has ended, a client can start a view.
     tcpServer.stop();
-    stopViews(); // one a client started in between
+    stopView(g_scopeView);
+    stopView(g_spectrumView);
     g_wsServer.stop();
 
     // --- Cleanup ---

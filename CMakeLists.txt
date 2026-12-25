@@ -183,15 +183,19 @@ if(TN_DSP_BUILD_TESTS)
         tests/test_Crossover.cpp
         tests/test_MultibandDynamics.cpp
         tests/test_ReplEngine.cpp
-        # The REPL's engine and parser, without its audio device and servers.
+        tests/test_ReplServers.cpp
+        # The REPL's engine, parser and servers, without its audio device.
         tools/repl/AudioEngine.cpp
         tools/repl/CommandParser.cpp
         tools/repl/NoteUtils.cpp
         tools/repl/Presets.cpp
+        tools/repl/TcpServer.cpp
+        tools/repl/WsServer.cpp
     )
 
+    find_package(Threads REQUIRED)
     target_include_directories(ideath_tests PRIVATE tools/repl)
-    target_link_libraries(ideath_tests PRIVATE ideath Catch2::Catch2WithMain)
+    target_link_libraries(ideath_tests PRIVATE ideath Catch2::Catch2WithMain Threads::Threads)
 
     include(Catch)
     catch_discover_tests(ideath_tests)

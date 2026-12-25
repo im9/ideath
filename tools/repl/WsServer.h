@@ -1,29 +1,36 @@
 #pragma once
 
+#include "LoopbackSocket.h"
+
 #include <atomic>
-#include <thread>
-#include <mutex>
-#include <vector>
-#include <cstdint>
 #include <cstddef>
+#include <string>
+#include <thread>
+#include <vector>
 
 namespace ideath { namespace repl {
 
 /// Lightweight WebSocket server for streaming audio data to a browser viewer.
 /// Minimal RFC 6455 implementation — binary frames only, no extensions.
-/// Audio thread pushes samples into a ring buffer; a dedicated send thread
-/// drains the buffer and broadcasts to connected clients.
+/// Audio thread pushes samples into a ring buffer; the server thread drains the
+/// buffer and broadcasts to connected clients. A viewer that reads too slowly
+/// misses frames, always whole ones, and holds up nobody else.
 class WsServer
 {
 public:
+    /// Port 0 listens on a free port, see port().
     explicit WsServer(int port = 7778);
     ~WsServer();
 
-    /// Start the accept thread and send thread.
-    void start();
+    /// Listen, and serve viewers in a background thread. Returns false (after
+    /// reporting why) if the port cannot be opened.
+    bool start();
 
-    /// Stop all threads and close connections.
+    /// Stop the thread and close connections. Never waits for a client.
     void stop();
+
+    /// The port in use once start() has returned true.
+    int port() const { return port_; }
 
     /// Push one sample from the audio thread (lock-free ring buffer).
     void pushSample(float sample);
@@ -31,37 +38,37 @@ public:
     /// Set the sample rate (for metadata in the stream).
     void setSampleRate(float sr) { sampleRate_.store(sr, std::memory_order_relaxed); }
 
-    /// Number of connected clients.
+    /// Number of connected viewers (handshake done).
     int clientCount() const { return clientCount_.load(std::memory_order_relaxed); }
 
 private:
-    void acceptLoop();
-    void sendLoop();
+    struct Client
+    {
+        int fd;
+        std::string request; // HTTP request so far, until the handshake
+        bool viewing = false; // handshake done
+        net::SendBuffer out{};
+    };
 
-    bool doHandshake(int fd);
-    bool sendBinaryFrame(int fd, const uint8_t* data, size_t len);
+    void run();
+    static bool receive(Client& client);
+    std::string nextFrame();
 
     int port_;
     int listenFd_ = -1;
+    net::WakePipe wake_;
     std::atomic<bool> running_{false};
     std::atomic<float> sampleRate_{44100.0f};
     std::atomic<int> clientCount_{0};
+    std::thread thread_;
 
-    // Accept thread
-    std::thread acceptThread_;
-
-    // Send thread
-    std::thread sendThread_;
-
-    // Connected client fds, protected by mutex
-    std::mutex clientMutex_;
-    std::vector<int> clients_;
-
-    // Lock-free ring buffer for audio samples (audio thread → send thread)
+    // Lock-free ring buffer for audio samples (audio thread → server thread).
+    // The samples are atomic because the audio thread never waits: it may write
+    // over one that is being read.
     static constexpr size_t kRingCapacity = 8192;
-    float ring_[kRingCapacity]{};
+    std::atomic<float> ring_[kRingCapacity]{};
     std::atomic<size_t> ringWrite_{0};
-    size_t ringRead_ = 0; // only accessed by send thread
+    size_t ringRead_ = 0; // only accessed by the server thread
 };
 
 }} // namespace ideath::repl
