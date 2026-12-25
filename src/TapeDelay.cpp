@@ -36,6 +36,8 @@ static constexpr float kDiffuseGlideSec = 0.01f;
 // When the diffuser starts with repeats already in flight, its allpasses
 // are first run over this much of the loop's recent history, so they do not
 // start from silence (the chain's longest ring at g = 0.7 is ≈ 19 × 4 ms).
+// At least twice the chain's length, which passes this at very high rates
+// (7968 samples at 768 kHz): a shorter run leaves silence inside the chain.
 static constexpr int kWarmSamples = 4096;
 
 // Clean-repeat ceiling: identity below kCleanKnee, tanh-shaped approach to
@@ -103,6 +105,7 @@ void TapeDelay::reset()
     chainOn_ = false;
     diffusedFill_ = 0;
     diffuseMix_ = 0.0f;
+    offsetDiffuseMix_ = 0.0f;
     gNow_ = gTarget_;
     applyDiffuseG();
     offsetHighpass_.reset();
@@ -235,9 +238,11 @@ void TapeDelay::startDiffuser()
     // Repeats are in flight.  Warm the allpasses on the recent history; the
     // diffused copy is read only once it holds a full delay (see run).
     diffusedFill_ = 0;
-    const int warm = std::min(written_, kWarmSamples);
+    const int warm = std::min(written_,
+                              std::max(kWarmSamples, 2 * static_cast<int>(diffuserSamples_)));
     // One-off cost when diffusion is switched on mid-stream: ≈ 4 k samples
-    // × 4 allpasses per loop; the right loop only exists in PingPong.
+    // (above ≈ 197 kHz, 21 ms) × 4 allpasses per loop; the right loop only
+    // exists in PingPong.
     const int loops = stereoMode_ == StereoMode::PingPong ? 2 : 1;
     Loop* const all[2] = { &a_, &b_ };
     for (int l = 0; l < loops; ++l)
@@ -328,7 +333,7 @@ float TapeDelay::color(Loop& loop, float wet)
     return saturation_ ? Saturation::tanhDrive(colored, drive_) : cleanClip(colored);
 }
 
-float TapeDelay::loopRead(const Loop& loop, float delay) const
+float TapeDelay::loopRead(const Loop& loop, float delay, float diffuseMix) const
 {
     // Each loop is written twice: straight, and through the diffuser (an
     // allpass chain of total length diffuserSamples_).  An allpass's group
@@ -339,15 +344,21 @@ float TapeDelay::loopRead(const Loop& loop, float delay) const
     // trough) is shorter than the diffuser, the straight copy is read
     // instead; crossing that threshold crossfades the two reads over
     // kDiffuseFadeSec rather than jumping the read point by ≈ 10 ms.
+    // A delay or offset raised soon after the diffuser started can ask for a
+    // part of the diffused copy from before that (silence, or what an earlier
+    // stretch left there): the read waits at the oldest written sample while
+    // it fades to the straight one.  − 3: the fill counts the current sample,
+    // written after the read, and Hermite needs two older ones.
     const float direct = std::max(kMinDelaySamples, delay);
-    if (diffuseMix_ <= 0.0f)
+    if (diffuseMix <= 0.0f)
         return readDelay(loop.buffer, loop.writePos, direct);
-    const float shortened = std::max(kMinDelaySamples, delay - diffuserSamples_);
+    const float oldest = static_cast<float>(diffusedFill_ - 3);
+    const float shortened = std::max(kMinDelaySamples, std::min(delay - diffuserSamples_, oldest));
     const float diffused = readDelay(loop.diffused, loop.writePos, shortened);
-    if (diffuseMix_ >= 1.0f)
+    if (diffuseMix >= 1.0f)
         return diffused;
     const float straight = readDelay(loop.buffer, loop.writePos, direct);
-    return straight + diffuseMix_ * (diffused - straight);
+    return straight + diffuseMix * (diffused - straight);
 }
 
 bool TapeDelay::diffuserActive() const
@@ -435,14 +446,22 @@ std::pair<float, float> TapeDelay::run(float input, bool stereo)
         const bool wanted = diffusion_ > 0.0f;
         if (wanted && !chainOn_)
             startDiffuser();
-        const float reach = delaySamples_ + wowDepthSamples_ + flutterDepthSamples_
-                          - diffuserSamples_ + 4.0f;
-        const bool ready = chainOn_ && static_cast<float>(diffusedFill_) >= reach;
-        const float target = (wanted && ready && diffuserActive()) ? 1.0f : 0.0f;
         const float fadeStep = 1.0f / (kDiffuseFadeSec * sampleRate_);
-        diffuseMix_ = target > diffuseMix_ ? std::min(target, diffuseMix_ + fadeStep)
-                                           : std::max(target, diffuseMix_ - fadeStep);
-        if (!wanted && chainOn_ && diffuseMix_ == 0.0f)
+        const bool usable = wanted && chainOn_ && diffuserActive();
+        // Reads stop at the maximum delay, and so does what they wait for.
+        const float deepest = delaySamples_ + wowDepthSamples_ + flutterDepthSamples_;
+        auto fade = [&](float& mix, float delay) {
+            const float reach = std::min(delay, maxDelaySamples_) - diffuserSamples_ + 4.0f;
+            const float target =
+                usable && static_cast<float>(diffusedFill_) >= reach ? 1.0f : 0.0f;
+            mix = target > mix ? std::min(target, mix + fadeStep)
+                               : std::max(target, mix - fadeStep);
+        };
+        fade(diffuseMix_, deepest);
+        // The Offset mode's right side reads further back, so it changes
+        // over later, on its own; the left side stays the mono delay.
+        fade(offsetDiffuseMix_, deepest + offsetSamples_);
+        if (!wanted && chainOn_ && diffuseMix_ == 0.0f && offsetDiffuseMix_ == 0.0f)
             chainOn_ = false;
         if (chainOn_)
             diffusedFill_ = std::min(diffusedFill_ + 1, bufferSize_);
@@ -457,7 +476,7 @@ std::pair<float, float> TapeDelay::run(float input, bool stereo)
                                         + flutter * flutterDepthSamples_,
                                     kMinDelaySamples, maxDelaySamples_);
     const float dry = input * (1.0f - mix_);
-    const float coloredL = color(a_, loopRead(a_, delayL));
+    const float coloredL = color(a_, loopRead(a_, delayL, diffuseMix_));
 
     if (!stereo)
     {
@@ -475,7 +494,7 @@ std::pair<float, float> TapeDelay::run(float input, bool stereo)
     {
         // Two loops cross-fed: input enters the left loop, each loop's
         // repeat is written into the other → echoes alternate L, R, L, …
-        const float coloredR = color(b_, loopRead(b_, delayR));
+        const float coloredR = color(b_, loopRead(b_, delayR, diffuseMix_));
         writeLoop(a_, input + coloredR * feedback_);
         writeLoop(b_, coloredL * feedback_);
         return { dry + coloredL * mix_, dry + coloredR * mix_ };
@@ -484,7 +503,7 @@ std::pair<float, float> TapeDelay::run(float input, bool stereo)
     // Offset: one loop (the mono one), right channel read stereoOffset
     // later through its own coloring filters.
     float coloredR = offsetHighpass_.process(
-        loopRead(a_, std::min(delayR + offsetSamples_, maxDelaySamples_)));
+        loopRead(a_, std::min(delayR + offsetSamples_, maxDelaySamples_), offsetDiffuseMix_));
     coloredR = offsetLowpass_.process(coloredR);
     coloredR = saturation_ ? Saturation::tanhDrive(coloredR, drive_) : cleanClip(coloredR);
 

@@ -100,7 +100,7 @@ private:
     float readDelay(const std::vector<float>& buffer, int writePos, float delaySamples) const;
     void updateFeedbackFilters();
     float color(Loop& loop, float wet);
-    float loopRead(const Loop& loop, float delay) const;
+    float loopRead(const Loop& loop, float delay, float diffuseMix) const;
     bool diffuserActive() const;
     void clearLoop(Loop& loop);
     void applyDiffuseG();
@@ -126,6 +126,7 @@ private:
     float offsetSamples_ = 0.0f;
     float offsetSec_ = 0.0f;
     float diffuseMix_ = 0.0f; // 0 = straight read, 1 = diffused read
+    float offsetDiffuseMix_ = 0.0f; // the same for the Offset mode's right read
     bool chainOn_ = false;    // diffuser running, diffused copy written
     int diffusedFill_ = 0;    // samples written to the diffused copy (capped)
     int written_ = 0;         // samples written since reset (capped)

@@ -100,6 +100,13 @@ The format is based on Keep a Changelog, adapted for the project's current stage
 
 ### Fixed
 
+- `TapeDelay`: turning diffusion on in Offset mode no longer clicks on the
+  right channel, and raising the delay or the stereo offset soon after no
+  longer clicks or replays an earlier stretch on either: those reads reached a
+  part of the diffused copy that had not been written since the diffuser
+  started
+- `TapeDelay`: diffusion works with wow or flutter at the maximum delay (it
+  could stay off for good), and switches on without a click at 768 kHz
 - `ShimmerReverb` modulated allpasses wrapped their read position past the
   64-sample headroom for size > 0.32 (LFO excursion reaches 147 samples)
 - `ShimmerReverb` modulated allpasses used `y = w[n−D] − g·x`, which is not
