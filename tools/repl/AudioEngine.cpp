@@ -141,7 +141,7 @@ void AudioEngine::prepare(float sampleRate)
         }
     }
     bank_.prepare(sampleRate);
-    bankBuiltRequest_ = params_.bankRequest;
+    bankBuildPending_ = false;
     startBankBuild();
     bank_.buildAll();
     bank_.reset(); // no fade-in from silence for the initial bank
@@ -170,6 +170,10 @@ void AudioEngine::prepare(float sampleRate)
 
 void AudioEngine::applyPendingState(SharedState& shared)
 {
+    // Counted before the settings are looked at: an event found here never
+    // runs ahead of the settings published before it.
+    const unsigned eventCount = shared.eventCount.load(std::memory_order_acquire);
+
     if (shared.paramsReady.load(std::memory_order_acquire))
     {
         VoiceParams newParams = shared.staging;
@@ -188,24 +192,6 @@ void AudioEngine::applyPendingState(SharedState& shared)
             }
             wt_.prepare(sampleRate_);
         }
-
-        // Update gain target for smooth transitions
-        if (newParams.source != SourceType::None)
-            gainSmoother_.setTarget(1.0f);
-        else
-            gainSmoother_.setTarget(0.0f);
-
-        // Looper actions
-        switch (newParams.loopAction)
-        {
-            case VoiceParams::LoopAction::Record:  looper_.record(); break;
-            case VoiceParams::LoopAction::Stop:    looper_.stop(); break;
-            case VoiceParams::LoopAction::Play:    looper_.play(); break;
-            case VoiceParams::LoopAction::Overdub: looper_.overdub(); break;
-            case VoiceParams::LoopAction::Off:     looper_.reset(); break;
-            case VoiceParams::LoopAction::None:    break;
-        }
-        newParams.loopAction = VoiceParams::LoopAction::None;
 
         const bool sourceChanged = newParams.source != params_.source;
         const bool envelopeTurnedOff = params_.envelopeEnabled && !newParams.envelopeEnabled;
@@ -328,69 +314,105 @@ void AudioEngine::applyPendingState(SharedState& shared)
         mfm_.setOversampling(params_.mfmOversample);
     }
 
-    // WavetableBank: a `bank` command bumps bankRequest; the build starts
+    runEvents(shared, eventCount);
+
+    // WavetableBank: a `bank` command requests a build, which starts
     // here (retried every block while a previous swap still fades) and
     // runs one bounded step per block, so the old bank plays until the new
     // one is complete and then crossfades into it.
-    if (bankBuiltRequest_ != params_.bankRequest && !bank_.isSwapping())
+    if (bankBuildPending_ && !bank_.isSwapping())
     {
-        bankBuiltRequest_ = params_.bankRequest;
+        bankBuildPending_ = false;
         startBankBuild();
     }
     bank_.buildStep();
+}
 
-    if (shared.stopRequested.load(std::memory_order_acquire))
+// Takes over the staged sequence: starts it from its first step, or stops.
+void AudioEngine::applySequence(SharedState& shared)
+{
+    if (!shared.seqReady.load(std::memory_order_acquire))
+        return;
+    seq_ = shared.seqStaging;
+    shared.seqReady.store(false, std::memory_order_release);
+
+    if (seq_.running && seq_.numSteps > 0)
     {
-        releaseVoices();
-        gainSmoother_.setTarget(0.0f);
-        shared.stopRequested.store(false, std::memory_order_release);
+        seqStep_ = 0;
+        seqSampleCounter_ = 0;
+        seqSamplesPerStep_ = static_cast<int>(sampleRate_ * 60.0f / seq_.bpm);
+        seqGateSamples_ = seqSamplesPerStep_ * static_cast<int>(seq_.gatePercent) / 100;
+        seqGateOpen_ = false;
+
+        // Trigger first step immediately
+        if (seq_.frequencies[0] > 0.0f)
+            triggerStep(true);
     }
-
-    // Check for note events
-    int noteOn = shared.noteOnCounter.load(std::memory_order_acquire);
-    if (noteOn != lastNoteOn_)
+    else
     {
-        lastNoteOn_ = noteOn;
-        // Set gain immediately — envelope handles amplitude shaping.
-        // Ramping gain per-note caused clicks from 0→1 transients.
-        gainSmoother_.setValue(1.0f);
-
-        triggerNote(params_.frequency, 1.0f);
-    }
-
-    int noteOff = shared.noteOffCounter.load(std::memory_order_acquire);
-    if (noteOff != lastNoteOff_)
-    {
-        lastNoteOff_ = noteOff;
-        releaseVoices();
-    }
-
-    // --- Sequencer ---
-    if (shared.seqReady.load(std::memory_order_acquire))
-    {
-        seq_ = shared.seqStaging;
-        shared.seqReady.store(false, std::memory_order_release);
-
-        if (seq_.running && seq_.numSteps > 0)
+        seq_.running = false;
+        if (seqGateOpen_)
         {
-            seqStep_ = 0;
-            seqSampleCounter_ = 0;
-            seqSamplesPerStep_ = static_cast<int>(sampleRate_ * 60.0f / seq_.bpm);
-            seqGateSamples_ = seqSamplesPerStep_ * static_cast<int>(seq_.gatePercent) / 100;
+            releaseVoices();
             seqGateOpen_ = false;
-
-            // Trigger first step immediately
-            if (seq_.frequencies[0] > 0.0f)
-                triggerStep(true);
         }
-        else
+    }
+}
+
+void AudioEngine::runEvents(SharedState& shared, unsigned count)
+{
+    if (count - eventsRun_ > SharedState::kEventQueueSize)
+        eventsRun_ = count - SharedState::kEventQueueSize;
+
+    const auto eventAt = [&shared](unsigned i)
+    {
+        return shared.events[i % SharedState::kEventQueueSize].load(std::memory_order_relaxed);
+    };
+
+    // The settings and the sequence are those after the last command, so
+    // several note-ons in one block are the same note, and several sequences
+    // the same one: only the last of each counts.
+    unsigned lastNoteOn = count;
+    unsigned lastSequence = count;
+    for (unsigned i = eventsRun_; i != count; ++i)
+    {
+        if (eventAt(i) == TrackEvent::NoteOn) lastNoteOn = i;
+        if (eventAt(i) == TrackEvent::Sequence) lastSequence = i;
+    }
+    // A sequence step overwrites the frequency.
+    const float noteFrequency = params_.frequency;
+
+    for (; eventsRun_ != count; ++eventsRun_)
+    {
+        switch (eventAt(eventsRun_))
         {
-            seq_.running = false;
-            if (seqGateOpen_)
-            {
+            case TrackEvent::Settings:
+                gainSmoother_.setTarget(params_.source != SourceType::None ? 1.0f : 0.0f);
+                break;
+            case TrackEvent::NoteOn:
+                if (eventsRun_ != lastNoteOn) break;
+                // Set gain immediately — envelope handles amplitude shaping.
+                // Ramping gain per-note caused clicks from 0→1 transients.
+                gainSmoother_.setValue(1.0f);
+                params_.frequency = noteFrequency;
+                triggerNote(noteFrequency, 1.0f);
+                break;
+            case TrackEvent::NoteOff:
                 releaseVoices();
-                seqGateOpen_ = false;
-            }
+                break;
+            case TrackEvent::Stop:
+                releaseVoices();
+                gainSmoother_.setTarget(0.0f);
+                break;
+            case TrackEvent::Sequence:
+                if (eventsRun_ == lastSequence) applySequence(shared);
+                break;
+            case TrackEvent::BankBuild:   bankBuildPending_ = true; break;
+            case TrackEvent::LoopRecord:  looper_.record(); break;
+            case TrackEvent::LoopStop:    looper_.stop(); break;
+            case TrackEvent::LoopPlay:    looper_.play(); break;
+            case TrackEvent::LoopOverdub: looper_.overdub(); break;
+            case TrackEvent::LoopOff:     looper_.reset(); break;
         }
     }
 }
@@ -417,9 +439,9 @@ void AudioEngine::releaseVoices()
         fm_.noteOff();
         dxfm_.noteOff();
     }
+    mfmPendingVelocity_ = -1.0f; // released before it started: never heard
     mfm_.noteOff();
-    if (params_.source == SourceType::Bowed)
-        bowed_.setBowVelocity(0.0f);
+    bowed_.setBowVelocity(0.0f);
 }
 
 bool AudioEngine::operatorsActive() const

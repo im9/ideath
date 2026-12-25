@@ -316,15 +316,25 @@ void setOrToggle(const Tokens& tokens, size_t i, bool& value)
     value = wordIs(tokens, i, "on") || (!wordIs(tokens, i, "off") && !value);
 }
 
+/// Queue an event for the audio thread, after publishing its settings.
+void postEvent(SharedState& shared, TrackEvent event)
+{
+    const unsigned count = shared.eventCount.load(std::memory_order_relaxed);
+    shared.events[count % SharedState::kEventQueueSize].store(event, std::memory_order_relaxed);
+    shared.eventCount.store(count + 1, std::memory_order_release);
+}
+
 /// Hand the staged parameters / sequence to the audio thread.
 void publishParams(SharedState& shared)
 {
     shared.paramsReady.store(true, std::memory_order_release);
+    postEvent(shared, TrackEvent::Settings);
 }
 
 void publishSequence(SharedState& shared)
 {
     shared.seqReady.store(true, std::memory_order_release);
+    postEvent(shared, TrackEvent::Sequence);
 }
 
 // Matrix operators are 1-6 on the command line, 0-5 in VoiceParams.
@@ -440,8 +450,8 @@ void cmdBank(const Tokens& tokens, SharedState& shared)
     if (tokens.size() > 1)
         p.bankPreset = (tokens[1] == "drawn") ? 1 : 0;
     readFloat(tokens, 2, 440.0f, p.frequency);
-    ++p.bankRequest;
     publishParams(shared);
+    postEvent(shared, TrackEvent::BankBuild);
 }
 
 void cmdBankpos(const Tokens& tokens, SharedState& shared)
@@ -1405,12 +1415,12 @@ void cmdNote(const Tokens& tokens, SharedState& shared)
         p.frequency = freq;
     }
     publishParams(shared);
-    shared.noteOnCounter.fetch_add(1, std::memory_order_release);
+    postEvent(shared, TrackEvent::NoteOn);
 }
 
 void cmdRelease(const Tokens& /*tokens*/, SharedState& shared)
 {
-    shared.noteOffCounter.fetch_add(1, std::memory_order_release);
+    postEvent(shared, TrackEvent::NoteOff);
 }
 
 void cmdPenv(const Tokens& tokens, SharedState& shared)
@@ -2145,28 +2155,23 @@ void cmdLoop(const Tokens& tokens, SharedState& shared)
         return;
     }
 
-    if (tokens[1] == "rec")
-        p.loopAction = VoiceParams::LoopAction::Record;
-    else if (tokens[1] == "stop")
-        p.loopAction = VoiceParams::LoopAction::Stop;
-    else if (tokens[1] == "play")
-        p.loopAction = VoiceParams::LoopAction::Play;
-    else if (tokens[1] == "overdub" || tokens[1] == "dub")
-        p.loopAction = VoiceParams::LoopAction::Overdub;
-    else if (tokens[1] == "off")
-        p.loopAction = VoiceParams::LoopAction::Off;
-    else if (tokens[1] == "feedback" && tokens.size() > 2)
-    {
+    if (tokens[1] == "feedback" && tokens.size() > 2)
         p.loopFeedback = parseFloat(tokens[2], 0.8f);
-        p.loopAction = VoiceParams::LoopAction::None;
-    }
     else if (tokens[1] == "mix" && tokens.size() > 2)
-    {
         p.loopMix = parseFloat(tokens[2], 1.0f);
-        p.loopAction = VoiceParams::LoopAction::None;
-    }
-
     publishParams(shared);
+
+    if (tokens[1] == "rec")
+        postEvent(shared, TrackEvent::LoopRecord);
+    else if (tokens[1] == "stop")
+        postEvent(shared, TrackEvent::LoopStop);
+    else if (tokens[1] == "play")
+        postEvent(shared, TrackEvent::LoopPlay);
+    else if (tokens[1] == "overdub" || tokens[1] == "dub")
+        postEvent(shared, TrackEvent::LoopOverdub);
+    else if (tokens[1] == "off")
+        postEvent(shared, TrackEvent::LoopOff);
+
     std::cout << "Loop: " << tokens[1] << std::endl;
 }
 
@@ -2176,7 +2181,7 @@ void cmdStop(const Tokens& /*tokens*/, SharedState& shared)
     auto& seq = shared.seqStaging;
     p.source = SourceType::None;
     publishParams(shared);
-    shared.stopRequested.store(true, std::memory_order_release);
+    postEvent(shared, TrackEvent::Stop);
     // Also stop sequencer
     seq.running = false;
     publishSequence(shared);

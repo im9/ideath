@@ -64,8 +64,9 @@ private:
 
     // Current params (audio thread local copy)
     VoiceParams params_;
-    int lastNoteOn_ = 0;
-    int lastNoteOff_ = 0;
+    unsigned eventsRun_ = 0; // of SharedState::eventCount
+    void runEvents(SharedState& shared, unsigned count);
+    void applySequence(SharedState& shared);
 
     // DSP primitives
     Oscillator osc_;
@@ -122,7 +123,7 @@ private:
     float bankHarmAmps_[kBankFrames][kBankHarmonics] = {};
     float bankHarmPhases_[kBankHarmonics] = {};
     float bankDrawn_[kBankFrames][kBankDrawnLength] = {};
-    int bankBuiltRequest_ = 0;   // last bankRequest whose build has started
+    bool bankBuildPending_ = false; // requested, not yet started
     void startBankBuild();       // retried each block while a swap runs
 
     // Table sources (multiwt, bank) are read with readAt on these phases
