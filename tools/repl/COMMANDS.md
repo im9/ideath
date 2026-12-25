@@ -156,7 +156,7 @@ One of each kind, by ear:
 | Command | Description |
 |---------|-------------|
 | `filter <lp\|hp\|bp> <freq> <Q>` | Biquad filter |
-| `formant <morph> [shift_st] [res] [mix]` | Formant filter: three band-passes at a vowel's formants. `morph` 0–10 = A, E, I, O, U, ʊ (book), ʌ (but), æ (bat), ɛ (bet), ɪ (bit), ɝ (bird); fractions interpolate between neighbours. `shift` −12…+12 semitones multiplies every formant by 2^(s/12), whatever the note (+5 ≈ an adult-to-child vocal tract). `res` 0–1 (default 0.5), `mix` 0–1 (default 1). Out-of-range values are clamped and the echo shows what is in effect. `formant shift <st>` changes the shift alone; `formant off` to disable. Sweep by sending steps over TCP: `for m in 0 0.5 1 1.5 2 2.5 3 3.5 4 4.5 5 5.5 6 6.5 7 7.5 8 8.5 9 9.5 10; do echo "formant $m"; sleep 0.15; done \| nc localhost 7777` |
+| `formant <morph> [shift_st] [res] [mix]` | Formant filter: three band-passes at a vowel's formants. `morph` 0–10 = A, E, I, O, U, ʊ (book), ʌ (but), æ (bat), ɛ (bet), ɪ (bit), ɝ (bird); fractions interpolate between neighbours. `shift` −12…+12 semitones multiplies every formant by 2^(s/12), whatever the note (+5 ≈ an adult-to-child vocal tract). `res` 0–1 (default 0.5), `mix` 0–1 (default 1). Out-of-range values are clamped and the echo shows what is in effect. `formant shift <st>` changes the shift alone; `formant off` to disable. Sweep by sending steps over TCP: `for m in 0 0.5 1 1.5 2 2.5 3 3.5 4 4.5 5 5.5 6 6.5 7 7.5 8 8.5 9 9.5 10; do echo "formant $m" \| nc localhost 7777; sleep 0.15; done` (one connection a step: the lines of a connection run when it closes) |
 | `crush <bits> <downsample_rate>` | BitCrusher |
 | `sat <drive> [off\|adaa\|2x]` | Saturation (tanh drive). Third word picks anti-aliasing: `off` (default, plain tanh), `adaa` (first-order ADAA, ≈ 8–12 dB less alias, half-sample delay, −11.7 dB at 20 kHz), `2x` (ADAA at 2× between halfband filters, ≈ 15–22 dB less alias, −2.2 dB at 20 kHz, 22.75-sample delay). The mode word may come in any position after the drive and stays set until changed |
 | `fold <drive> [mix] [off\|adaa\|2x]` | Wavefolder (sine-based, `fold off` to disable). An `off`/`adaa`/`2x` word anywhere after the drive picks anti-aliasing as for `sat` (`fold 3 2x` keeps the mix); dry and wet stay time-aligned at every mix |
@@ -180,7 +180,7 @@ One of each kind, by ear:
 | `chorus <rate_hz> <depth_ms> [voices] [spread] [feedback] [mix]` | Multi-voice bucket-brigade chorus. `voices` 1–8 (default 3), `spread` 0–1 (voice-to-voice LFO phase offset, drives stereo decorrelation), `feedback` ±0.9 (negative = flanger flavour with short depth), `mix` 0–1. Base delay fixed at ~12 ms (ambient chorus territory). `chorus off` to disable. |
 | `phaser <rate_hz> <depth> [stages] [center_hz] [feedback] [mix]` | Serial first-order allpass phaser. `stages` 2–8 (even preferred, default 4), `depth` 0–1 (± octaves around centre; 1 = ±2 oct), `center_hz` 50–8000 (default 800), `feedback` ±0.95 (tanh-limited on the feedback tap for op-amp-style saturation), `mix` 0–1. Notches at ~0.414·centre and ~2.414·centre for a 4-stage cascade. `phaser off` to disable. |
 | `granular <rate_hz> <size_sec> [pitchSpread_st] [scatter] [mix] [pitchOffset_st]` | Granular cloud (2 s ring buffer). `pitchOffset` shifts the random spread window's centre (bipolar transposition, 0 = unity, clamped ±24 st) |
-| `granular freeze [on\|off]` | Freeze granular ring buffer (no on/off arg toggles) |
+| `granular freeze [on\|off]` | Freeze granular ring buffer (no on/off arg toggles). `granular off` and `stop` end it, and granular never starts frozen |
 | `granular sos <0-1>` | Sound-on-sound: each write is `input·(1−amount) + existing·amount`. 0 overwrites (default), 1 keeps the buffer and holds the write head, same as freeze |
 | `granular reverse [on\|off]` | New grains read backwards; sounding grains keep their direction (no on/off arg toggles). Grain length does not change |
 | `granular seed <n>` | Grain RNG seed, decimal or `0x` hex (default `0x9E3779B9`). A new value applies at once; the same value does nothing |
@@ -206,7 +206,7 @@ One of each kind, by ear:
 | `reverb mod <depth> [rate]` | Hall / shimmer / spring modulation: depth 0–1 (0–1 ms), rate 0.05–5 Hz. Depth also detunes the shimmer voices (up to ±8 cents) |
 | `reverb voice <1\|2> <semitones> [level]` | Shimmer voice interval (−24…+24, fractional OK) and level (0–1). Defaults: voice 1 = +12 @ 1, voice 2 = +19 @ 0 |
 | `reverb mode <feedback\|input>` | Shimmer: `feedback` shifts inside the tank (climbs each pass); `input` shifts once before the tank (no stacking) |
-| `reverb freeze` | Toggle reverb freeze |
+| `reverb freeze` | Toggle reverb freeze. `reverb off`, another type and `stop` end it |
 | `reverb off` | Disable reverb |
 
 Any effect can be disabled with `<command> off` (e.g., `filter off`).
@@ -252,7 +252,7 @@ Shimmer audition presets (slow triangle pad into the shimmer reverb, size 0.75):
 
 e.g. `preset shimmer-fifth` then `note C3`, `release`; `reverb freeze` to hold.
 
-`kick` uses pitch envelope (sine + 3-octave sweep + saturation).
+`kick` uses pitch envelope (sine + 2-octave sweep + saturation).
 
 Presets set source, envelope, filter, and effects. Current volume is preserved.
 
@@ -303,7 +303,7 @@ Brickwall peak limiter on the master output (default: ON, 0 dB threshold, 5ms lo
 | `note <C4\|C#4\|Bb3\|freq>` | Trigger note (sets frequency + noteOn) |
 | `release` | Release current note (noteOff) |
 | `vol <0.0-1.0>` | Master volume (per-track) |
-| `stop` | Silence and reset all state (also stops sequencer) |
+| `stop` | Stop the source and the sequencer with a 5 ms fade; reverbs, echoes and the other effects behind the source ring out, whatever is played next (`reverb off`, `delay off` … cut them). Ends a reverb or granular freeze, `granular sos 1` included, and lets a self-sustaining `tape` (feedback × drive of 1 or more) die away. The looper stops too and keeps its recording (`loop play`). Commands sent behind it wait for the fade |
 
 ### Scope
 

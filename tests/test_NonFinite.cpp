@@ -1187,6 +1187,7 @@ TEST_CASE("NonFinite: FMSynth", "[nonfinite]")
         S(setRatio(1, v), 2.0f), S(setLevel(1, v), 0.7f), S(setFeedback(0, v), 0.3f),
         S(setAttack(1, v), 0.002f), S(setDecay(1, v), 0.1f), S(setSustain(1, v), 0.5f),
         S(setRelease(1, v), 0.1f), S(noteOn(v, 0.8f), 330.0f), S(noteOn(330.0f, v), 0.6f),
+        S(setFrequency(v), 330.0f),
     };
     checkAll(r);
 }
@@ -1211,6 +1212,7 @@ TEST_CASE("NonFinite: DXFMSynth", "[nonfinite]")
         S(setSustain(0, v), 0.5f), S(setRelease(0, v), 0.1f), S(setVelocitySensitivity(0, v), 0.5f),
         S(setPMSensitivity(0, v), 0.5f), S(setAMSensitivity(0, v), 0.5f), S(setLFORate(v), 3.0f),
         S(setLFODepth(v), 0.4f), S(noteOn(v, 0.8f), 330.0f), S(noteOn(330.0f, v), 0.6f),
+        S(setFrequency(v), 330.0f),
     };
     checkAll(r);
 }

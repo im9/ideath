@@ -64,9 +64,37 @@ private:
 
     // Current params (audio thread local copy)
     VoiceParams params_;
+    float pitch_ = 440.0f; // of the note or sequence step played, before modulation
+    SharedState* shared_ = nullptr;
     unsigned eventsRun_ = 0; // of SharedState::eventCount
-    void runEvents(SharedState& shared, unsigned count);
-    void applySequence(SharedState& shared);
+    void takeCommands();
+    void applyParams(const VoiceParams& newParams);
+    void runEvents(unsigned count);
+    void runEvent(TrackEvent event, float pitch);
+    void startSequence();
+    void stopSequence();
+
+    // `stop` fades the source and the loop out and clears the source; the
+    // commands behind it wait for that.  The effects behind the source's gain
+    // ring on.
+    bool stopping_ = false;
+    bool fadedOut() const;
+    void finishStop();
+
+    // The effects running at the last sample.  One that starts to is reset
+    // first, so forgetting `shaping` empties those in front of the gain.
+    struct Running
+    {
+        struct
+        {
+            bool filter = false, formant = false;
+            bool comp = false, mbd = false, crush = false;
+            bool sat = false, fold = false, shape = false, dist = false, xover = false;
+        } shaping;
+        bool chorus = false, phaser = false;
+        bool delay = false, tapeDelay = false, comb = false, allpass = false, granular = false;
+        ReverbType reverb = ReverbType::Off;
+    } running_;
 
     // DSP primitives
     Oscillator osc_;
@@ -75,7 +103,6 @@ private:
     AdsrEnvelope env_;
     SVFilter filter_;
     FormantFilter formant_;
-    bool formantWasEnabled_ = false;
     BitCrusher crush_;
     DelayLine delay_;
     TapeDelay tapeDelay_;
@@ -90,18 +117,13 @@ private:
     HallReverb hallReverb_;
     ShimmerReverb shimmerReverb_;
     SpringReverb springReverb_;
+    void resetReverb();
     Wavefolder wavefolder_;
     Saturation::AntialiasedTanh satAa_;
-    bool satWasEnabled_ = false;  // edge detect: reset AA state on enable
-    bool foldWasEnabled_ = false;
     Waveshaper waveshaper_;
-    bool shapeWasEnabled_ = false;
     Distortion distortion_;
-    bool distWasEnabled_ = false;
     Crossover crossover_;
-    bool xoverWasEnabled_ = false;
     MultibandDynamics mbd_;
-    bool mbdWasEnabled_ = false;
     UnisonOscillator unison_;
     FeedbackBuffer looper_;
     KarplusStrong karplus_;
@@ -157,8 +179,12 @@ private:
     Phaser phaser_;
 
     DecayEnvelope pitchEnv_;
-    bool delayCleared_ = false;
-    Portamento gainSmoother_;
+    Portamento gainSmoother_; // of the source, in front of the effects that ring on
+    Portamento loopGain_;     // of the loop's mix: 1, or fading out at a `stop`
+    bool loopSounds() const;
+    // 1, or 0 from a `stop` until something plays again: a tape feedback or a
+    // granular sound-on-sound that would hold its tail for ever lets it go.
+    Portamento tailHold_;
 
     // Sequencer state (audio-thread local)
     SequencerState seq_;
@@ -167,7 +193,9 @@ private:
     int seqSamplesPerStep_ = 0;
     int seqGateSamples_ = 0;
     bool seqGateOpen_ = false;
+    bool seqSilenced_ = false; // a step's end, a rest: until something else sounds
 
+    void closeStepGate();
     void advanceSequencer();
     /// Start the note of the current step.  The gain jumps to the step's
     /// velocity, or ramps to it.
@@ -184,17 +212,17 @@ private:
     };
 
     // The stages of process(), in signal order.
-    float modulatedPitch(Modulation& mod);
+    Modulation processModulators();
+    float modulatedPitch(const Modulation& mod);
     float processSource(float freq);
     float processFilters(float sample, const Modulation& mod);
     float processDynamics(float sample);
     float processDrive(float sample);
     float processCrossover(float sample);
+    float processVoice(const Modulation& mod); // all of these
     float processModulationEffects(float sample);
     void processDelays(float& sample, float& side);
     std::pair<float, float> processReverb(float sample, float side);
-
-    void resetIdleEffects();
 };
 
 }} // namespace ideath::repl

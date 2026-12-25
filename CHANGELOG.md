@@ -30,6 +30,8 @@ The format is based on Keep a Changelog, adapted for the project's current stage
 
 ### Added
 
+- `FMSynth::setFrequency` / `DXFMSynth::setFrequency`: pitch changes on a
+  sounding note with the phases running on
 - REPL: `harmwt <morph> <freq>` plays `HarmonicWavetable`
 - `BowedString::minimumPressure()` (and a static overload taking sample rate,
   frequency, position, damping) — the Schelleng minimum pressure, from the
@@ -170,6 +172,35 @@ The format is based on Keep a Changelog, adapted for the project's current stage
 - REPL: `stop` lifts the bow of a `bowed` note, which sounded on when the
   source was selected again
 - REPL: `bank` sent together with a `preset` could keep the old bank
+- REPL: a command that changes a setting no longer disturbs a running
+  sequence (it jumped to the typed pitch and full level until the next step)
+  or brings back a source the sequence had silenced (`env off` did); only a
+  source command, a preset or a note does that
+- REPL: `seq stop` on an open gate silences a source without `env`, as the
+  gate's end does; it droned on. So does a rest at the start of a new sequence
+- REPL: settings reach the audio thread through a lock-free mailbox; they were
+  copied while the command thread could be writing them
+- REPL: `fm` and `dxfm` follow `porta`, `penv` and `lfo` / `fg` pitch
+- REPL: reverbs, echoes, chorus and phaser ring out when a sound ends. `stop`
+  froze them until the next source brought the rest of the tail back, and
+  without `env` the end of a sequencer gate, a rest and `seq stop` cut them
+  off: the gain that ends the source now sits in front of them. Nor does the
+  velocity of a step change the level of the tail it plays into
+- REPL: `stop` fades the source and the loop out over 5 ms (they were cut
+  off) and stops the looper, which keeps its recording; commands sent behind
+  it wait for that. A ringing string or bell and a filter's or a distortion's
+  remainder no longer come back with the next source. A `tape` that sustains
+  itself and `granular sos` are let go, so that their tails end too
+- REPL: effects start empty when they are switched on again. `reverb off`,
+  another reverb type, `granular off` and `stop` end a freeze, which would
+  hold the emptied reverb or grain buffer silent; one set before the effect is
+  switched on is dropped for the same reason
+- REPL: a `note` during a sequence keeps its pitch when a source is sent
+  together with it
+- REPL: a source selected after a `note` without one fades in over 5 ms like
+  any other, instead of starting at full level
+- REPL: muted tracks and those silenced by a solo keep their sequences in step,
+  and solo overrides mute, as documented; a muted track stayed silent
 - REPL: `mfm` no longer plays the rest of a stopped note when it is selected
   again
 - `UnisonOscillator`: adding voices under an extreme drift (≈ 125 octaves) no

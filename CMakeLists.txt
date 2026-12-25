@@ -186,6 +186,7 @@ if(TN_DSP_BUILD_TESTS)
         tests/test_ReplServers.cpp
         # The REPL's engine, parser and servers, without its audio device.
         tools/repl/AudioEngine.cpp
+        tools/repl/TrackManager.cpp
         tools/repl/CommandParser.cpp
         tools/repl/NoteUtils.cpp
         tools/repl/Presets.cpp

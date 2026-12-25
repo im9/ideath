@@ -48,6 +48,9 @@ public:
         gate_ = -1;
     }
 
+    /// Pitch of the waiting note.
+    void setFrequency(float frequency) { frequency_ = frequency; }
+
     /// True if the noteOff belongs to the waiting note: it is then released
     /// as long after its start as the noteOff came after the noteOn.
     bool holdNoteOff()

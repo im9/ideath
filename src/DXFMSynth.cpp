@@ -154,6 +154,20 @@ void DXFMSynth::noteOff()
         releaseOperators();
 }
 
+void DXFMSynth::setFrequency(float freqHz)
+{
+    if (!std::isfinite(freqHz)) return;
+    freqHz = std::clamp(freqHz, 0.0f, sampleRate_);
+    if (fade_.isRunning())
+    {
+        fade_.setFrequency(freqHz);
+        return;
+    }
+    if (freqHz == baseFreq_) return;
+    baseFreq_ = freqHz;
+    updatePhaseIncrements();
+}
+
 void DXFMSynth::releaseOperators()
 {
     for (auto& op : ops_) op.env.noteOff();

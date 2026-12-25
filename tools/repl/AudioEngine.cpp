@@ -61,6 +61,13 @@ bool switchedOn(bool enabled, bool& wasEnabled)
     return on;
 }
 
+// Of the gain, -80 dB: the 5 ms fade of a `stop` gets there in 9.2 ms.
+constexpr float kSilentGain = 1e-4f;
+
+// Gain once round the tape loop after a `stop`, at most: feedback x drive of 1
+// or more sustains itself, 0.8 takes 1.94 dB off each repeat, 60 dB in 31.
+constexpr float kTapeTailGain = 0.8f;
+
 // The parameters HallReverb, ShimmerReverb and SpringReverb share.
 template <class Reverb>
 void pushTankReverbParams(Reverb& reverb, const VoiceParams& p)
@@ -159,6 +166,12 @@ void AudioEngine::prepare(float sampleRate)
     gainSmoother_.setTime(0.005f); // 5ms fade
     gainSmoother_.setValue(0.0f);
     gainSmoother_.setTarget(0.0f);
+    loopGain_.prepare(sampleRate);
+    loopGain_.setTime(0.005f);
+    loopGain_.setValue(1.0f);
+    tailHold_.prepare(sampleRate);
+    tailHold_.setTime(0.005f);
+    tailHold_.setValue(1.0f);
 
     seq_ = {};
     seqStep_ = 0;
@@ -170,151 +183,9 @@ void AudioEngine::prepare(float sampleRate)
 
 void AudioEngine::applyPendingState(SharedState& shared)
 {
-    // Counted before the settings are looked at: an event found here never
-    // runs ahead of the settings published before it.
-    const unsigned eventCount = shared.eventCount.load(std::memory_order_acquire);
-
-    if (shared.paramsReady.load(std::memory_order_acquire))
-    {
-        VoiceParams newParams = shared.staging;
-        shared.paramsReady.store(false, std::memory_order_release);
-
-        // Wavetable: only rebuild when shape actually changes
-        if (newParams.source == SourceType::Wavetable &&
-            (newParams.wtShape != params_.wtShape || params_.source != SourceType::Wavetable))
-        {
-            switch (newParams.wtShape)
-            {
-                case WtShape::Square:   wt_ = Wavetable::squareTable(); break;
-                case WtShape::Saw:      wt_ = Wavetable::sawTable(); break;
-                case WtShape::Triangle: wt_ = Wavetable::triangleTable(); break;
-                case WtShape::Sine:     wt_ = Wavetable::sineTable(); break;
-            }
-            wt_.prepare(sampleRate_);
-        }
-
-        const bool sourceChanged = newParams.source != params_.source;
-        const bool envelopeTurnedOff = params_.envelopeEnabled && !newParams.envelopeEnabled;
-        const bool dxfmPatchChanged = !sameDxfmPatch(newParams, params_);
-        params_ = newParams;
-
-        // fm / dxfm.  The `fm` patch is taken at the next note, the `dxfm`
-        // one at once.
-        if (sourceChanged)
-        {
-            resetOperators();
-        }
-        else if (envelopeTurnedOff && !gateOpen_ && operatorsActive())
-        {
-            // The envelope was fading a released note: go on from its level
-            // to silence.
-            operatorGain_ = env_.getValue();
-            operatorSwitch_ = true;
-            operatorStop_ = true;
-        }
-        else if (dxfmPatchChanged && dxfm_.isActive())
-        {
-            operatorSwitch_ = true;
-        }
-
-        // Function generator: sync rise/fall/curve every block (setters are
-        // modulation-safe).  setCycle drives the run-switch — setCycle(true)
-        // from Idle auto-starts the cycle; setCycle(false) lets the current
-        // segment complete before going idle.
-        fg_.setRise(params_.fgRise);
-        fg_.setFall(params_.fgFall);
-        fg_.setCurve(params_.fgCurve);
-        fg_.setCycle(params_.fgTarget != FgTarget::Off && params_.fgCycle);
-
-        // Modal resonator: count / decay / inharmonicity are non-modulated
-        // and live-tweakable, so they're applied at block boundary.
-        // Fundamental tracks `freq` per-sample (in process()) because it's
-        // a modulatable pitch parameter.  setPartialDecay short-circuits when
-        // the value hasn't moved, so calling it for every partial each block
-        // is essentially free after the first call.
-        modal_.setPartialCount(params_.modalPartials);
-        modal_.setInharmonicity(params_.modalInharmonicity);
-        for (int i = 0; i < ideath::ModalResonator::kMaxPartials; ++i)
-        {
-            modal_.setPartialDecay(i, params_.modalDecay);
-            modal_.setPartialGain(i, params_.modalPartialGain[i]);
-        }
-
-        // HarmonicOscillator: bands + partial count are block-rate.  The
-        // fundamental is pitch-modulated and so pushed per-sample below.
-        // setBands writes all 32 partial amplitudes; setPartialCount caps
-        // how many are summed in process() (CPU knob).
-        harmonic_.setBands(params_.harmonicLow,
-                           params_.harmonicMid,
-                           params_.harmonicHigh,
-                           params_.harmonicShape);
-        harmonic_.setPartialCount(params_.harmonicPartials);
-
-        // BowedString: pressure / position / damping are block-rate (no
-        // per-sample modulation of them in the REPL).  Bow velocity is
-        // driven by the note gate in the note-event handlers below.
-        bowed_.setPressure(params_.bowedPressure);
-        bowed_.setPosition(params_.bowedPosition);
-        bowed_.setDamping(params_.bowedDamping);
-
-        // LowPassGateVoice: tone / damping / brightness are
-        // block-rate.  Frequency / ping() are handled in process() / the
-        // note-event handlers below.
-        ping_.setTone(params_.pingTone);
-        ping_.setDamping(params_.pingDamping);
-        ping_.setBrightness(params_.pingBrightness);
-
-        // MultiShapeWavetable: morph position is block-rate (could go
-        // per-sample under modulation, but the REPL keeps it as a static
-        // selection per command).
-        multiwt_.setShapePosition(params_.multiwtPosition);
-        multiwt_.setMipmapCrossfade(params_.multiwtXfade);
-
-        // HarmonicWavetable: morph position is block-rate.
-        harmwt_.setMorphPosition(params_.harmwtMorph);
-
-        // MatrixSynth: all block-rate.  Matrix entries, outputs, levels and
-        // the kind parameters glide inside the primitive (and return early
-        // when unchanged), so pushing all of them on every parameter update
-        // is click-free; a kind change on a sounding voice waits for the
-        // next note.  Glide settings first: the values pushed below glide
-        // with them.
-        mfm_.setGlideTime(params_.mfmGlide);
-        mfm_.setRatioGlide(params_.mfmRatioGlide);
-        mfm_.setFrequencyGlideTime(params_.mfmFreqGlide);
-        for (int op = 0; op < MatrixSynth6::kNumOperators; ++op)
-        {
-            for (int dst = 0; dst < MatrixSynth6::kNumOperators; ++dst)
-                mfm_.setModulation(op, dst, params_.mfmMod[op][dst]);
-            mfm_.setOutput(op, params_.mfmOut[op]);
-            mfm_.setRatio(op, params_.mfmRatio[op]);
-            mfm_.setDetune(op, params_.mfmDetune[op]);
-            mfm_.setLevel(op, params_.mfmLevel[op]);
-            mfm_.setAttack(op, params_.mfmAttack[op]);
-            mfm_.setDecay(op, params_.mfmDecay[op]);
-            mfm_.setSustain(op, params_.mfmSustain[op]);
-            mfm_.setRelease(op, params_.mfmRelease[op]);
-            mfm_.setVelocitySensitivity(op, params_.mfmVelSens[op]);
-            // On every parameter update: the latest call decides
-            // (re-sending the kind in effect cancels a change still
-            // waiting for the next note).
-            mfm_.setKind(op, params_.mfmKind[op]);
-            mfm_.setShape(op, params_.mfmShape[op]);
-            mfm_.setNoiseWidth(op, params_.mfmNoiseWidth[op]);
-            mfm_.setFoldGain(op, params_.mfmFoldGain[op]);
-            mfm_.setFoldBias(op, params_.mfmFoldBias[op]);
-            if (mfm_.getFilterMode(op) != params_.mfmFilterMode[op])
-                mfm_.setFilterMode(op, params_.mfmFilterMode[op]);
-            mfm_.setFilterResonance(op, params_.mfmFilterRes[op]);
-            mfm_.setLoop(op, params_.mfmLoop[op]);
-            mfm_.setPitchStart(op, params_.mfmPitchStart[op]);
-            mfm_.setPitchFall(op, params_.mfmPitchFall[op]);
-        }
-        mfm_.setPhaseReset(params_.mfmPhaseReset);
-        mfm_.setOversampling(params_.mfmOversample);
-    }
-
-    runEvents(shared, eventCount);
+    shared_ = &shared;
+    if (!stopping_)
+        takeCommands();
 
     // WavetableBank: a `bank` command requests a build, which starts
     // here (retried every block while a previous swap still fades) and
@@ -328,93 +199,312 @@ void AudioEngine::applyPendingState(SharedState& shared)
     bank_.buildStep();
 }
 
-// Takes over the staged sequence: starts it from its first step, or stops.
-void AudioEngine::applySequence(SharedState& shared)
+// Takes over the settings and runs the events posted since the last time; up
+// to the last `stop` only, if there is one and something still sounds.
+void AudioEngine::takeCommands()
 {
-    if (!shared.seqReady.load(std::memory_order_acquire))
-        return;
-    seq_ = shared.seqStaging;
-    shared.seqReady.store(false, std::memory_order_release);
-
-    if (seq_.running && seq_.numSteps > 0)
-    {
-        seqStep_ = 0;
-        seqSampleCounter_ = 0;
-        seqSamplesPerStep_ = static_cast<int>(sampleRate_ * 60.0f / seq_.bpm);
-        seqGateSamples_ = seqSamplesPerStep_ * static_cast<int>(seq_.gatePercent) / 100;
-        seqGateOpen_ = false;
-
-        // Trigger first step immediately
-        if (seq_.frequencies[0] > 0.0f)
-            triggerStep(true);
-    }
-    else
-    {
-        seq_.running = false;
-        if (seqGateOpen_)
-        {
-            releaseVoices();
-            seqGateOpen_ = false;
-        }
-    }
-}
-
-void AudioEngine::runEvents(SharedState& shared, unsigned count)
-{
+    // Counted before the settings are looked at: an event found here never
+    // runs ahead of the settings published before it.
+    const unsigned count = shared_->eventCount.load(std::memory_order_acquire);
     if (count - eventsRun_ > SharedState::kEventQueueSize)
         eventsRun_ = count - SharedState::kEventQueueSize;
 
-    const auto eventAt = [&shared](unsigned i)
+    for (unsigned i = count; i != eventsRun_; --i)
     {
-        return shared.events[i % SharedState::kEventQueueSize].load(std::memory_order_relaxed);
-    };
+        if (shared_->event(i - 1) != TrackEvent::Stop) continue;
+        // Before a stop only what outlasts it counts.
+        for (; eventsRun_ != i; ++eventsRun_)
+        {
+            const TrackEvent event = shared_->event(eventsRun_);
+            if (event >= TrackEvent::LoopRecord) runEvent(event, 0.0f);
+        }
+        seq_.running = false;
+        seqGateOpen_ = false;
+        releaseVoices();
+        gainSmoother_.setTarget(0.0f);
+        loopGain_.setTarget(0.0f);
+        tailHold_.setTarget(0.0f);
+        stopping_ = true;
+        if (!fadedOut())
+            return; // process() goes on from here
+        finishStop();
+        break;
+    }
 
+    if (const VoiceParams* published = shared_->params.take())
+        applyParams(*published);
+    runEvents(count);
+}
+
+bool AudioEngine::loopSounds() const
+{
+    const auto mode = looper_.getMode();
+    return mode == FeedbackBuffer::Mode::Playing || mode == FeedbackBuffer::Mode::Overdub;
+}
+
+bool AudioEngine::fadedOut() const
+{
+    return gainSmoother_.getValue() < kSilentGain
+        && (!loopSounds() || loopGain_.getValue() < kSilentGain);
+}
+
+// The old source has faded out: clear all that is left of it.
+void AudioEngine::finishStop()
+{
+    stopping_ = false;
+    gainSmoother_.setValue(0.0f);
+    params_.source = SourceType::None;
+    running_.shaping = {};
+    looper_.stop();
+    loopGain_.setValue(1.0f);
+    // On the level they run on: the tails are heard through them.
+    if (params_.lfoTarget != LfoTarget::Volume) lfo_.reset();
+    if (params_.fgTarget != FgTarget::Volume) fg_.reset();
+    env_.reset();
+    pitchEnv_.reset();
+    resetOperators();
+    mfm_.reset();
+    karplus_.reset();
+    modal_.reset();
+    bowed_.reset();
+    ping_.reset();
+}
+
+void AudioEngine::applyParams(const VoiceParams& newParams)
+{
+    // Wavetable: only rebuild when shape actually changes
+    if (newParams.source == SourceType::Wavetable &&
+        (newParams.wtShape != params_.wtShape || params_.source != SourceType::Wavetable))
+    {
+        switch (newParams.wtShape)
+        {
+            case WtShape::Square:   wt_ = Wavetable::squareTable(); break;
+            case WtShape::Saw:      wt_ = Wavetable::sawTable(); break;
+            case WtShape::Triangle: wt_ = Wavetable::triangleTable(); break;
+            case WtShape::Sine:     wt_ = Wavetable::sineTable(); break;
+        }
+        wt_.prepare(sampleRate_);
+    }
+
+    const bool sourceChanged = newParams.source != params_.source;
+    const bool envelopeTurnedOff = params_.envelopeEnabled && !newParams.envelopeEnabled;
+    const bool dxfmPatchChanged = !sameDxfmPatch(newParams, params_);
+    params_ = newParams;
+
+    if (envelopeTurnedOff && seqSilenced_)
+    {
+        // The envelope alone kept the source silent, or was fading it out:
+        // the gain goes on from its level.  Sounding operators do so
+        // themselves, below.
+        if (sourceChanged || !operatorsActive())
+            gainSmoother_.setValue(gainSmoother_.getValue() * env_.getValue());
+        gainSmoother_.setTarget(0.0f);
+    }
+
+    // fm / dxfm.  The `fm` patch is taken at the next note, the `dxfm`
+    // one at once.
+    if (sourceChanged)
+    {
+        resetOperators();
+    }
+    else if (envelopeTurnedOff && !gateOpen_ && operatorsActive())
+    {
+        // The envelope was fading a released note: go on from its level
+        // to silence.
+        operatorGain_ = env_.getValue();
+        operatorSwitch_ = true;
+        operatorStop_ = true;
+    }
+    else if (dxfmPatchChanged && dxfm_.isActive())
+    {
+        operatorSwitch_ = true;
+    }
+
+    // Function generator: sync rise/fall/curve every block (setters are
+    // modulation-safe).  setCycle drives the run-switch — setCycle(true)
+    // from Idle auto-starts the cycle; setCycle(false) lets the current
+    // segment complete before going idle.
+    fg_.setRise(params_.fgRise);
+    fg_.setFall(params_.fgFall);
+    fg_.setCurve(params_.fgCurve);
+    fg_.setCycle(params_.fgTarget != FgTarget::Off && params_.fgCycle);
+
+    // Modal resonator: count / decay / inharmonicity are non-modulated
+    // and live-tweakable, so they're applied at block boundary.
+    // Fundamental tracks `freq` per-sample (in process()) because it's
+    // a modulatable pitch parameter.  setPartialDecay short-circuits when
+    // the value hasn't moved, so calling it for every partial each block
+    // is essentially free after the first call.
+    modal_.setPartialCount(params_.modalPartials);
+    modal_.setInharmonicity(params_.modalInharmonicity);
+    for (int i = 0; i < ideath::ModalResonator::kMaxPartials; ++i)
+    {
+        modal_.setPartialDecay(i, params_.modalDecay);
+        modal_.setPartialGain(i, params_.modalPartialGain[i]);
+    }
+
+    // HarmonicOscillator: bands + partial count are block-rate.  The
+    // fundamental is pitch-modulated and so pushed per-sample below.
+    // setBands writes all 32 partial amplitudes; setPartialCount caps
+    // how many are summed in process() (CPU knob).
+    harmonic_.setBands(params_.harmonicLow,
+                       params_.harmonicMid,
+                       params_.harmonicHigh,
+                       params_.harmonicShape);
+    harmonic_.setPartialCount(params_.harmonicPartials);
+
+    // BowedString: pressure / position / damping are block-rate (no
+    // per-sample modulation of them in the REPL).  Bow velocity is
+    // driven by the note gate in the note-event handlers below.
+    bowed_.setPressure(params_.bowedPressure);
+    bowed_.setPosition(params_.bowedPosition);
+    bowed_.setDamping(params_.bowedDamping);
+
+    // LowPassGateVoice: tone / damping / brightness are
+    // block-rate.  Frequency / ping() are handled in process() / the
+    // note-event handlers below.
+    ping_.setTone(params_.pingTone);
+    ping_.setDamping(params_.pingDamping);
+    ping_.setBrightness(params_.pingBrightness);
+
+    // MultiShapeWavetable: morph position is block-rate (could go
+    // per-sample under modulation, but the REPL keeps it as a static
+    // selection per command).
+    multiwt_.setShapePosition(params_.multiwtPosition);
+    multiwt_.setMipmapCrossfade(params_.multiwtXfade);
+
+    // HarmonicWavetable: morph position is block-rate.
+    harmwt_.setMorphPosition(params_.harmwtMorph);
+
+    // MatrixSynth: all block-rate.  Matrix entries, outputs, levels and
+    // the kind parameters glide inside the primitive (and return early
+    // when unchanged), so pushing all of them on every parameter update
+    // is click-free; a kind change on a sounding voice waits for the
+    // next note.  Glide settings first: the values pushed below glide
+    // with them.
+    mfm_.setGlideTime(params_.mfmGlide);
+    mfm_.setRatioGlide(params_.mfmRatioGlide);
+    mfm_.setFrequencyGlideTime(params_.mfmFreqGlide);
+    for (int op = 0; op < MatrixSynth6::kNumOperators; ++op)
+    {
+        for (int dst = 0; dst < MatrixSynth6::kNumOperators; ++dst)
+            mfm_.setModulation(op, dst, params_.mfmMod[op][dst]);
+        mfm_.setOutput(op, params_.mfmOut[op]);
+        mfm_.setRatio(op, params_.mfmRatio[op]);
+        mfm_.setDetune(op, params_.mfmDetune[op]);
+        mfm_.setLevel(op, params_.mfmLevel[op]);
+        mfm_.setAttack(op, params_.mfmAttack[op]);
+        mfm_.setDecay(op, params_.mfmDecay[op]);
+        mfm_.setSustain(op, params_.mfmSustain[op]);
+        mfm_.setRelease(op, params_.mfmRelease[op]);
+        mfm_.setVelocitySensitivity(op, params_.mfmVelSens[op]);
+        // On every parameter update: the latest call decides
+        // (re-sending the kind in effect cancels a change still
+        // waiting for the next note).
+        mfm_.setKind(op, params_.mfmKind[op]);
+        mfm_.setShape(op, params_.mfmShape[op]);
+        mfm_.setNoiseWidth(op, params_.mfmNoiseWidth[op]);
+        mfm_.setFoldGain(op, params_.mfmFoldGain[op]);
+        mfm_.setFoldBias(op, params_.mfmFoldBias[op]);
+        if (mfm_.getFilterMode(op) != params_.mfmFilterMode[op])
+            mfm_.setFilterMode(op, params_.mfmFilterMode[op]);
+        mfm_.setFilterResonance(op, params_.mfmFilterRes[op]);
+        mfm_.setLoop(op, params_.mfmLoop[op]);
+        mfm_.setPitchStart(op, params_.mfmPitchStart[op]);
+        mfm_.setPitchFall(op, params_.mfmPitchFall[op]);
+    }
+    mfm_.setPhaseReset(params_.mfmPhaseReset);
+    mfm_.setOversampling(params_.mfmOversample);
+}
+
+void AudioEngine::runEvents(unsigned count)
+{
     // The settings and the sequence are those after the last command, so
     // several note-ons in one block are the same note, and several sequences
     // the same one: only the last of each counts.
     unsigned lastNoteOn = count;
-    unsigned lastSequence = count;
+    unsigned lastStart = count;
     for (unsigned i = eventsRun_; i != count; ++i)
     {
-        if (eventAt(i) == TrackEvent::NoteOn) lastNoteOn = i;
-        if (eventAt(i) == TrackEvent::Sequence) lastSequence = i;
+        if (shared_->event(i) == TrackEvent::NoteOn) lastNoteOn = i;
+        if (shared_->event(i) == TrackEvent::SequenceStart) lastStart = i;
     }
-    // A sequence step overwrites the frequency.
-    const float noteFrequency = params_.frequency;
 
     for (; eventsRun_ != count; ++eventsRun_)
     {
-        switch (eventAt(eventsRun_))
-        {
-            case TrackEvent::Settings:
-                gainSmoother_.setTarget(params_.source != SourceType::None ? 1.0f : 0.0f);
-                break;
-            case TrackEvent::NoteOn:
-                if (eventsRun_ != lastNoteOn) break;
-                // Set gain immediately — envelope handles amplitude shaping.
-                // Ramping gain per-note caused clicks from 0→1 transients.
-                gainSmoother_.setValue(1.0f);
-                params_.frequency = noteFrequency;
-                triggerNote(noteFrequency, 1.0f);
-                break;
-            case TrackEvent::NoteOff:
-                releaseVoices();
-                break;
-            case TrackEvent::Stop:
-                releaseVoices();
-                gainSmoother_.setTarget(0.0f);
-                break;
-            case TrackEvent::Sequence:
-                if (eventsRun_ == lastSequence) applySequence(shared);
-                break;
-            case TrackEvent::BankBuild:   bankBuildPending_ = true; break;
-            case TrackEvent::LoopRecord:  looper_.record(); break;
-            case TrackEvent::LoopStop:    looper_.stop(); break;
-            case TrackEvent::LoopPlay:    looper_.play(); break;
-            case TrackEvent::LoopOverdub: looper_.overdub(); break;
-            case TrackEvent::LoopOff:     looper_.reset(); break;
-        }
+        const TrackEvent event = shared_->event(eventsRun_);
+        if (event == TrackEvent::NoteOn && eventsRun_ != lastNoteOn) continue;
+        if (event == TrackEvent::SequenceStart && eventsRun_ != lastStart) continue;
+        runEvent(event, shared_->pitch(eventsRun_));
     }
+}
+
+void AudioEngine::runEvent(TrackEvent event, float pitch)
+{
+    const bool plays = event == TrackEvent::Source || event == TrackEvent::NoteOn
+                    || event == TrackEvent::SequenceStart;
+    if ((plays && params_.source != SourceType::None)
+        || event == TrackEvent::LoopPlay || event == TrackEvent::LoopOverdub)
+        tailHold_.setTarget(1.0f);
+
+    switch (event)
+    {
+        case TrackEvent::Source:
+            // The steps of a running sequence set pitch and level.
+            if (seq_.running) break;
+            pitch_ = pitch;
+            gainSmoother_.setTarget(params_.source != SourceType::None ? 1.0f : 0.0f);
+            seqSilenced_ = false;
+            break;
+        case TrackEvent::NoteOn:
+            // Set gain immediately — envelope handles amplitude shaping.
+            // Ramping gain per-note caused clicks from 0→1 transients.
+            if (params_.source != SourceType::None)
+                gainSmoother_.setValue(1.0f);
+            pitch_ = pitch;
+            triggerNote(pitch_, 1.0f);
+            break;
+        case TrackEvent::NoteOff:       releaseVoices(); break;
+        case TrackEvent::Stop:          break; // see takeCommands
+        case TrackEvent::SequenceStart: startSequence(); break;
+        case TrackEvent::SequenceStop:  stopSequence(); break;
+        case TrackEvent::BankBuild:     bankBuildPending_ = true; break;
+        case TrackEvent::LoopRecord:    looper_.record(); break;
+        case TrackEvent::LoopStop:      looper_.stop(); break;
+        case TrackEvent::LoopPlay:      looper_.play(); break;
+        case TrackEvent::LoopOverdub:   looper_.overdub(); break;
+        case TrackEvent::LoopOff:       looper_.reset(); break;
+    }
+}
+
+// Starts the staged sequence from its first step.
+void AudioEngine::startSequence()
+{
+    if (const SequencerState* published = shared_->sequence.take())
+        seq_ = *published;
+    else if (seq_.running)
+        return; // it was published just before the event before this one ran
+
+    // It may have been stopped again since; that event is still to come.
+    seq_.running = seq_.numSteps > 0;
+    if (!seq_.running) return;
+
+    seqStep_ = 0;
+    seqSampleCounter_ = 0;
+    seqSamplesPerStep_ = static_cast<int>(sampleRate_ * 60.0f / seq_.bpm);
+    seqGateSamples_ = seqSamplesPerStep_ * static_cast<int>(seq_.gatePercent) / 100;
+
+    if (seq_.frequencies[0] > 0.0f)
+        triggerStep(true);
+    else
+        closeStepGate();
+}
+
+void AudioEngine::stopSequence()
+{
+    seq_.running = false;
+    if (seqGateOpen_)
+        closeStepGate();
 }
 
 // Every note-off path (key release, stop, sequencer gate-off, rest and
@@ -553,6 +643,7 @@ void AudioEngine::pushKarplusParams(float freq)
 void AudioEngine::triggerNote(float freq, float velocity)
 {
     gateOpen_ = true;
+    seqSilenced_ = false;
     porta_.setTarget(freq);
 
     if (params_.envelopeEnabled)
@@ -571,7 +662,7 @@ void AudioEngine::triggerNote(float freq, float velocity)
     }
 
     // Function generator: one-shot mode fires on note-on.  Cycle mode is
-    // free-running (started in applyPendingState), so ignore the note.
+    // free-running (started in applyParams), so ignore the note.
     if (params_.fgTarget != FgTarget::Off && !params_.fgCycle)
         fg_.trigger();
 
@@ -618,14 +709,27 @@ void AudioEngine::triggerNote(float freq, float velocity)
 
 void AudioEngine::triggerStep(bool jumpToGain)
 {
-    params_.frequency = seq_.frequencies[seqStep_];
+    pitch_ = seq_.frequencies[seqStep_];
     const float velocity = seq_.velocities[seqStep_] > 0.0f ? seq_.velocities[seqStep_] : 1.0f;
     if (jumpToGain)
         gainSmoother_.setValue(velocity);
     else
         gainSmoother_.setTarget(velocity);
-    triggerNote(params_.frequency, velocity);
+    triggerNote(pitch_, velocity);
     seqGateOpen_ = true;
+}
+
+void AudioEngine::closeStepGate()
+{
+    releaseVoices();
+    // When envelope is on, the ADSR release handles the fade —
+    // don't ramp gain to avoid direction-change clicks.
+    // When envelope is off, the gain smoother is the only amplitude
+    // control, so it must ramp down on gate-off.
+    if (!params_.envelopeEnabled)
+        gainSmoother_.setTarget(0.0f);
+    seqGateOpen_ = false;
+    seqSilenced_ = true;
 }
 
 void AudioEngine::advanceSequencer()
@@ -634,16 +738,7 @@ void AudioEngine::advanceSequencer()
 
     // Gate off at gate percent of step
     if (seqGateOpen_ && seqSampleCounter_ >= seqGateSamples_)
-    {
-        releaseVoices();
-        // When envelope is on, the ADSR release handles the fade —
-        // don't ramp gain to avoid direction-change clicks.
-        // When envelope is off, the gain smoother is the only amplitude
-        // control, so it must ramp down on gate-off.
-        if (!params_.envelopeEnabled)
-            gainSmoother_.setTarget(0.0f);
-        seqGateOpen_ = false;
-    }
+        closeStepGate();
 
     ++seqSampleCounter_;
     if (seqSampleCounter_ < seqSamplesPerStep_) return;
@@ -660,11 +755,7 @@ void AudioEngine::advanceSequencer()
     }
     else
     {
-        // Rest: let envelope release naturally
-        releaseVoices();
-        if (!params_.envelopeEnabled)
-            gainSmoother_.setTarget(0.0f);
-        seqGateOpen_ = false;
+        closeStepGate(); // rest
     }
 }
 
@@ -743,16 +834,37 @@ float AudioEngine::processTableSource(float freq)
     return tableBlep_.process(readTable(tablePhase_ + offset, readIncF));
 }
 
-float AudioEngine::modulatedPitch(Modulation& mod)
+AudioEngine::Modulation AudioEngine::processModulators()
+{
+    // Without a source only those on the level run on, for the tails.
+    const bool sounding = params_.source != SourceType::None;
+    Modulation mod;
+    if (params_.lfoTarget == LfoTarget::Volume || (sounding && params_.lfoTarget != LfoTarget::Off))
+    {
+        lfo_.setRate(params_.lfoRate);
+        lfo_.setWaveform(toWaveform(params_.lfoWaveform));
+        lfo_.setPolarity(LFO::Polarity::Bipolar);
+        mod.lfo = lfo_.process();
+    }
+
+    // Function generator (West Coast Contour), unipolar [0, 1].
+    if (params_.fgTarget == FgTarget::Volume || (sounding && params_.fgTarget != FgTarget::Off))
+        mod.fg = fg_.process();
+    return mod;
+}
+
+float AudioEngine::modulatedPitch(const Modulation& mod)
 {
     // --- Portamento ---
     // Minimum 3ms glide for sequencer retriggers to avoid clicks
-    // from abrupt frequency changes through resonant filters.
+    // from abrupt frequency changes through resonant filters.  fm and dxfm
+    // fade the old note out instead and start the new one on its pitch.
     float portaTime = params_.portaTime;
-    if (seq_.running && portaTime < 0.003f)
+    const bool operators = params_.source == SourceType::FM || params_.source == SourceType::DXFM;
+    if (seq_.running && !operators && portaTime < 0.003f)
         portaTime = 0.003f;
     porta_.setTime(portaTime);
-    porta_.setTarget(params_.frequency);
+    porta_.setTarget(pitch_);
     float freq = porta_.process();
 
     // --- Pitch envelope (kick/perc sweep) ---
@@ -762,26 +874,11 @@ float AudioEngine::modulatedPitch(Modulation& mod)
         freq *= std::pow(2.0f, pitchMod / 12.0f);
     }
 
-    // --- LFO modulation ---
-    if (params_.lfoTarget != LfoTarget::Off)
-    {
-        lfo_.setRate(params_.lfoRate);
-        lfo_.setWaveform(toWaveform(params_.lfoWaveform));
-        lfo_.setPolarity(LFO::Polarity::Bipolar);
-        mod.lfo = lfo_.process();
-
-        if (params_.lfoTarget == LfoTarget::Pitch)
-            freq *= std::pow(2.0f, mod.lfo * params_.lfoDepth / 1200.0f); // depth in cents
-    }
-
-    // --- Function generator modulation (West Coast Contour) ---
-    // FG output is unipolar [0, 1]; depth in cents for pitch/filter targets.
-    if (params_.fgTarget != FgTarget::Off)
-    {
-        mod.fg = fg_.process();
-        if (params_.fgTarget == FgTarget::Pitch)
-            freq *= std::pow(2.0f, mod.fg * params_.fgDepth / 1200.0f);
-    }
+    // --- LFO and function generator, depth in cents ---
+    if (params_.lfoTarget == LfoTarget::Pitch)
+        freq *= std::pow(2.0f, mod.lfo * params_.lfoDepth / 1200.0f);
+    if (params_.fgTarget == FgTarget::Pitch)
+        freq *= std::pow(2.0f, mod.fg * params_.fgDepth / 1200.0f);
 
     return freq;
 }
@@ -804,6 +901,7 @@ float AudioEngine::processSource(float freq)
         case SourceType::FM:
         {
             const float gain = operatorGain();
+            if (!operatorSwitch_) fm_.setFrequency(freq); // a fading note keeps its pitch
             return fm_.process() * gain;
         }
 
@@ -863,10 +961,8 @@ float AudioEngine::processSource(float freq)
 
         case SourceType::DXFM:
         {
-            // Pitch is set only by noteOn (note / sequencer step):
-            // portamento, LFO / FG pitch and the pitch envelope do not reach
-            // DXFMSynth.
             const float gain = operatorGain();
+            if (!operatorSwitch_) dxfm_.setFrequency(freq); // as FM
             return dxfm_.process() * gain;
         }
 
@@ -897,6 +993,8 @@ float AudioEngine::processFilters(float sample, const Modulation& mod)
     // --- Filter (SVFilter — modulation-safe) ---
     // Filter runs before the envelope (standard subtractive: VCO → VCF → VCA).
     // This ensures the ADSR retrigger fade masks any filter state transients.
+    if (switchedOn(params_.filterType != FilterType::Off, running_.shaping.filter))
+        filter_.reset();
     if (params_.filterType != FilterType::Off)
     {
         float filterFreq = params_.filterFreq;
@@ -929,7 +1027,7 @@ float AudioEngine::processFilters(float sample, const Modulation& mod)
     // --- FormantFilter (vowel morph + shift) ---
     // Beside the filter, before the envelope, for the same reason: the ADSR
     // retrigger fade masks the band-pass state transients.
-    if (switchedOn(params_.formantEnabled, formantWasEnabled_))
+    if (switchedOn(params_.formantEnabled, running_.shaping.formant))
         formant_.reset();
     if (params_.formantEnabled)
     {
@@ -947,6 +1045,8 @@ float AudioEngine::processFilters(float sample, const Modulation& mod)
 float AudioEngine::processDynamics(float sample)
 {
     // --- Compressor ---
+    if (switchedOn(params_.compEnabled, running_.shaping.comp))
+        comp_.reset();
     if (params_.compEnabled)
     {
         comp_.setThreshold(params_.compThreshold);
@@ -958,7 +1058,7 @@ float AudioEngine::processDynamics(float sample)
     }
 
     // --- MultibandDynamics (upward + downward, 3 bands) ---
-    if (switchedOn(params_.mbdEnabled, mbdWasEnabled_))
+    if (switchedOn(params_.mbdEnabled, running_.shaping.mbd))
         mbd_.reset();
     if (params_.mbdEnabled)
     {
@@ -985,6 +1085,8 @@ float AudioEngine::processDynamics(float sample)
     }
 
     // --- BitCrusher ---
+    if (switchedOn(params_.crushEnabled, running_.shaping.crush))
+        crush_.reset();
     if (params_.crushEnabled)
     {
         crush_.setBitDepth(params_.crushBits);
@@ -998,7 +1100,7 @@ float AudioEngine::processDynamics(float sample)
 float AudioEngine::processDrive(float sample)
 {
     // --- Saturation ---
-    if (switchedOn(params_.satEnabled, satWasEnabled_))
+    if (switchedOn(params_.satEnabled, running_.shaping.sat))
         satAa_.reset();
     if (params_.satEnabled)
     {
@@ -1016,7 +1118,7 @@ float AudioEngine::processDrive(float sample)
     }
 
     // --- Wavefolder ---
-    if (switchedOn(params_.foldEnabled, foldWasEnabled_))
+    if (switchedOn(params_.foldEnabled, running_.shaping.fold))
         wavefolder_.reset();
     if (params_.foldEnabled)
     {
@@ -1030,7 +1132,7 @@ float AudioEngine::processDrive(float sample)
     // The bias goes in before the mode change and the reset on enable: both
     // decide from the bias in force whether a HardClip runs its DC blocker,
     // so a hard clip at bias 0 is the bare clamp whatever came before.
-    const bool shapeEnabling = switchedOn(params_.shapeEnabled, shapeWasEnabled_);
+    const bool shapeEnabling = switchedOn(params_.shapeEnabled, running_.shaping.shape);
     if (params_.shapeEnabled)
     {
         waveshaper_.setDrive(params_.shapeDrive);
@@ -1045,7 +1147,7 @@ float AudioEngine::processDrive(float sample)
     }
 
     // --- Distortion (overdrive / fuzz) ---
-    if (switchedOn(params_.distEnabled, distWasEnabled_))
+    if (switchedOn(params_.distEnabled, running_.shaping.dist))
         distortion_.reset();
     if (params_.distEnabled)
     {
@@ -1071,7 +1173,7 @@ float AudioEngine::processDrive(float sample)
 
 float AudioEngine::processCrossover(float sample)
 {
-    if (switchedOn(params_.xoverEnabled, xoverWasEnabled_))
+    if (switchedOn(params_.xoverEnabled, running_.shaping.xover))
         crossover_.reset();
     if (params_.xoverEnabled)
     {
@@ -1094,6 +1196,8 @@ float AudioEngine::processModulationEffects(float sample)
     // --- Chorus (multi-voice detune) ---
     // Positioned before delay-based effects so the chorus width is preserved
     // as the delay/reverb tail spreads it out spatially.
+    if (switchedOn(params_.chorusEnabled, running_.chorus))
+        chorus_.reset();
     if (params_.chorusEnabled)
     {
         chorus_.setVoiceCount(params_.chorusVoices);
@@ -1108,6 +1212,8 @@ float AudioEngine::processModulationEffects(float sample)
     // --- Phaser (LFO-swept allpass cascade) ---
     // After chorus so pad + chorus width feeds a coherent spectrum into the
     // notch sweep; before delay so the notch character enters the delay tail.
+    if (switchedOn(params_.phaserEnabled, running_.phaser))
+        phaser_.reset();
     if (params_.phaserEnabled)
     {
         phaser_.setStages(params_.phaserStages);
@@ -1124,7 +1230,11 @@ float AudioEngine::processModulationEffects(float sample)
 
 void AudioEngine::processDelays(float& sample, float& side)
 {
+    const float hold = tailHold_.process();
+
     // --- Delay ---
+    if (switchedOn(params_.delayEnabled, running_.delay))
+        delay_.reset();
     if (params_.delayEnabled)
     {
         delay_.setDelay(params_.delayTime);
@@ -1134,10 +1244,19 @@ void AudioEngine::processDelays(float& sample, float& side)
     }
 
     // --- TapeDelay ---
+    if (switchedOn(params_.tapeDelayEnabled, running_.tapeDelay))
+        tapeDelay_.reset();
     if (params_.tapeDelayEnabled)
     {
         tapeDelay_.setDelay(params_.tapeDelayTime);
-        tapeDelay_.setFeedback(params_.tapeDelayFeedback);
+        float feedback = params_.tapeDelayFeedback;
+        if (params_.tapeDelaySaturation)
+        {
+            const float limit = kTapeTailGain / std::max(params_.tapeDelayDrive, 1.0f);
+            const float tail = std::clamp(feedback, -limit, limit);
+            feedback = hold * feedback + (1.0f - hold) * tail;
+        }
+        tapeDelay_.setFeedback(feedback);
         tapeDelay_.setMix(0.5f);
         tapeDelay_.setWowDepth(params_.tapeDelayWowDepth);
         tapeDelay_.setWowRate(params_.tapeDelayWowRate);
@@ -1165,6 +1284,8 @@ void AudioEngine::processDelays(float& sample, float& side)
     }
 
     // --- CombFilter ---
+    if (switchedOn(params_.combEnabled, running_.comb))
+        comb_.reset();
     if (params_.combEnabled)
     {
         comb_.setDelay(params_.combDelay);
@@ -1179,6 +1300,8 @@ void AudioEngine::processDelays(float& sample, float& side)
     }
 
     // --- AllpassFilter (Schroeder diffusor) ---
+    if (switchedOn(params_.allpassEnabled, running_.allpass))
+        allpass_.reset();
     if (params_.allpassEnabled)
     {
         allpass_.setDelay(params_.allpassDelay);
@@ -1189,14 +1312,15 @@ void AudioEngine::processDelays(float& sample, float& side)
     // --- Looper (FeedbackBuffer) ---
     {
         looper_.setFeedback(params_.loopFeedback);
-        looper_.setMix(params_.loopMix);
+        const float mix = std::clamp(params_.loopMix, 0.0f, 1.0f) * loopGain_.process();
+        looper_.setMix(mix);
         sample = looper_.process(sample);
-        const auto mode = looper_.getMode();
-        if (mode == FeedbackBuffer::Mode::Playing || mode == FeedbackBuffer::Mode::Overdub)
-            side *= 1.0f - std::clamp(params_.loopMix, 0.0f, 1.0f);
+        if (loopSounds()) side *= 1.0f - mix;
     }
 
     // --- Granular (ring-buffer grain cloud) ---
+    if (switchedOn(params_.granularEnabled, running_.granular))
+        granular_.reset();
     if (params_.granularEnabled)
     {
         if (params_.granularKeepPhase)
@@ -1208,7 +1332,7 @@ void AudioEngine::processDelays(float& sample, float& side)
         granular_.setPitchOffset(params_.granularPitchOffset);
         granular_.setPositionScatter(params_.granularScatter);
         granular_.setFreeze(params_.granularFreeze);
-        granular_.setSos(params_.granularSos);
+        granular_.setSos(params_.granularSos * hold);
         granular_.setPlaybackDirection(params_.granularReverse);
         granular_.setSeed(params_.granularSeed);
         granular_.writeSample(sample);
@@ -1221,6 +1345,12 @@ void AudioEngine::processDelays(float& sample, float& side)
 // Stereo out; the dry side passes at the dry gain.
 std::pair<float, float> AudioEngine::processReverb(float sample, float side)
 {
+    if (params_.reverbType != running_.reverb)
+    {
+        running_.reverb = params_.reverbType;
+        resetReverb();
+    }
+
     std::pair<float, float> out;
     switch (params_.reverbType)
     {
@@ -1265,46 +1395,28 @@ std::pair<float, float> AudioEngine::processReverb(float sample, float side)
     return { out.first + drySide, out.second - drySide };
 }
 
-void AudioEngine::resetIdleEffects()
+// The selected reverb; the others are reset when they are selected.  Freeze
+// first: a change of it would glide in.
+void AudioEngine::resetReverb()
 {
-    delay_.reset();
-    tapeDelay_.reset();
-    comb_.reset();
-    lfo_.reset();
-    fg_.reset();
-    granular_.reset();
-    chorus_.reset();
-    phaser_.reset();
+    const auto reset = [this](auto& reverb) {
+        reverb.setFreeze(params_.reverbFreeze);
+        reverb.reset();
+    };
+    switch (params_.reverbType)
+    {
+        case ReverbType::Off:     break;
+        case ReverbType::Room:    reset(reverb_); break;
+        case ReverbType::Hall:    reset(hallReverb_); break;
+        case ReverbType::Shimmer: reset(shimmerReverb_); break;
+        case ReverbType::Spring:  reset(springReverb_); break;
+    }
 }
 
-std::pair<float, float> AudioEngine::process()
+// The source and the effects that shape it, up to its gain.
+float AudioEngine::processVoice(const Modulation& mod)
 {
-    advanceSequencer();
-
-    float gain = gainSmoother_.process();
-
-    if (gain < 0.0001f && params_.source == SourceType::None)
-    {
-        // Fully faded out, safe to reset
-        if (!delayCleared_)
-        {
-            resetIdleEffects();
-            resetOperators();
-            mfm_.reset();
-            delayCleared_ = true;
-        }
-        bank_.advance(); // the swap crossfade runs on whatever is playing
-        return { 0.0f, 0.0f };
-    }
-    delayCleared_ = false;
-
-    Modulation mod;
-    const float freq = modulatedPitch(mod);
-    float sample = processSource(freq);
-    // After this sample's bank reads (WavetableBank::advance contract); the
-    // swap crossfade runs whatever source is playing.
-    bank_.advance();
-
+    float sample = processSource(modulatedPitch(mod));
     sample = processFilters(sample, mod);
 
     // Envelope (VCA) after the filters, so the retrigger fade masks their
@@ -1320,7 +1432,29 @@ std::pair<float, float> AudioEngine::process()
 
     sample = processDynamics(sample);
     sample = processDrive(sample);
-    sample = processCrossover(sample);
+    return processCrossover(sample);
+}
+
+std::pair<float, float> AudioEngine::process()
+{
+    if (stopping_ && fadedOut())
+    {
+        finishStop();
+        takeCommands();
+    }
+
+    advanceSequencer();
+
+    const float gain = gainSmoother_.process();
+    const Modulation mod = processModulators();
+    float sample = 0.0f;
+    if (gain >= kSilentGain || params_.source != SourceType::None)
+        sample = gain * processVoice(mod);
+    // After this sample's bank reads (WavetableBank::advance contract); the
+    // swap crossfade runs whatever is playing.
+    bank_.advance();
+
+    // Behind the gain, so that they ring on however the source ends.
     sample = processModulationEffects(sample);
 
     // Stereo is carried as mid (`sample`, which every mono effect keeps
@@ -1340,8 +1474,8 @@ std::pair<float, float> AudioEngine::process()
     if (params_.fgTarget == FgTarget::Volume)
         level *= 1.0f + mod.fg * params_.fgDepth * 0.01f;
 
-    // --- Master volume with gain smoothing ---
-    level *= params_.volume * gain;
+    // --- Master volume ---
+    level *= params_.volume;
 
     // --- Soft clip: avoid hard discontinuity from resonant filter peaks ---
     // PeakLimiter on master handles final brickwall.

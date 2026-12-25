@@ -795,3 +795,66 @@ TEST_CASE("DXFMSynth: ratio runs from 0 to 32", "[sixop]")
     CHECK(render(440.0f, 40.0f) == render(440.0f, 32.0f));
     CHECK(render(440.0f, -1.0f) == std::vector<float>(1000, 0.0f)); // 0: phase stays 0
 }
+
+TEST_CASE("DXFMSynth: setFrequency moves the pitch without a step", "[sixop]")
+{
+    // A sine swept from 220 to 880 Hz over 0.5 s, then held.  Phases run on,
+    // so no step exceeds the steepest slope, 0.85 × 2π·880/44100 = 0.107.
+    ideath::DXFMSynth fm;
+    fm.prepare(44100.0f);
+    fm.setAlgorithm(31);
+    for (int op = 0; op < 6; ++op)
+    {
+        fm.setLevel(op, 1.0f);
+        fm.setAttack(op, 0.005f);
+        fm.setSustain(op, 1.0f);
+    }
+    fm.noteOn(220.0f);
+    float prev = 0.0f;
+    float maxStep = 0.0f;
+    const auto next = [&] {
+        const float x = fm.process();
+        maxStep = std::max(maxStep, std::fabs(x - prev));
+        const bool rising = prev < 0.0f && x >= 0.0f;
+        prev = x;
+        return rising;
+    };
+    for (int i = 0; i < 22050; ++i)
+    {
+        fm.setFrequency(220.0f + 660.0f * static_cast<float>(i) / 22049.0f);
+        next();
+    }
+    int crossings = 0;
+    for (int i = 0; i < 44100; ++i) crossings += next();
+    CHECK(maxStep <= 0.85f * 0.12538f + 1e-5f);
+    CHECK(std::abs(crossings - 880) <= 1); // 1 s of 880 Hz, cut anywhere
+}
+
+TEST_CASE("DXFMSynth: setFrequency during a retrigger fade is the new note's", "[sixop]")
+{
+    // Set every sample, as a glide does, it must not bend the old note while
+    // it fades, nor be lost on the new one: the output is that of a noteOn
+    // with that pitch.
+    ideath::DXFMSynth fm;
+    fm.prepare(44100.0f);
+    fm.setAlgorithm(31);
+    for (int op = 0; op < 6; ++op)
+    {
+        fm.setLevel(op, 1.0f);
+        fm.setAttack(op, 0.005f);
+        fm.setSustain(op, 1.0f);
+    }
+    ideath::DXFMSynth direct = fm;
+    for (auto* v : { &fm, &direct })
+    {
+        v->noteOn(220.0f);
+        for (int i = 0; i < 2000; ++i) v->process();
+    }
+    direct.noteOn(330.0f);
+    fm.noteOn(440.0f);
+    for (int i = 0; i < 2000; ++i)
+    {
+        fm.setFrequency(330.0f);
+        REQUIRE(fm.process() == direct.process());
+    }
+}

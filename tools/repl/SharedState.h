@@ -403,15 +403,49 @@ struct SequencerState
     bool running = false;
 };
 
+/// Hands the latest value from the command thread to the audio thread, lock-
+/// and wait-free.  Of three copies the writer owns one, the reader another,
+/// and the third changes hands: a value is never written while it is read.
+template <class T>
+class Mailbox
+{
+public:
+    /// Command thread.  Replaces a value not taken yet.
+    void publish(const T& value)
+    {
+        slots_[writing_] = value;
+        writing_ = waiting_.exchange(writing_ | kNew, std::memory_order_acq_rel) & ~kNew;
+    }
+
+    /// Audio thread.  The value published since the last call, or nullptr;
+    /// valid until the next call.
+    const T* take()
+    {
+        if (!(waiting_.load(std::memory_order_relaxed) & kNew))
+            return nullptr;
+        reading_ = waiting_.exchange(reading_, std::memory_order_acq_rel) & ~kNew;
+        return &slots_[reading_];
+    }
+
+private:
+    static constexpr int kNew = 4;
+    T slots_[3];
+    int writing_ = 0;
+    std::atomic<int> waiting_{1};
+    int reading_ = 2;
+};
+
 /// What a command does once, as opposed to the settings it leaves behind.
 enum class TrackEvent : uint8_t
 {
-    Settings, ///< `staging` was published
+    Source, ///< a source, or none, was selected
     NoteOn,
     NoteOff,
     Stop,
-    Sequence, ///< `seqStaging` was published
+    SequenceStart,
+    SequenceStop,
     BankBuild,
+    // From here on: what a later `stop` does not undo.
     LoopRecord,
     LoopStop,
     LoopPlay,
@@ -421,20 +455,33 @@ enum class TrackEvent : uint8_t
 
 struct SharedState
 {
+    // `staging` and `seqStaging` belong to the command thread; the audio
+    // thread gets copies.
     VoiceParams staging;
-    std::atomic<bool> paramsReady{false};
+    SequencerState seqStaging;
+    bool sourceSelected = false; // since `staging` was last published
+    Mailbox<VoiceParams> params;
+    Mailbox<SequencerState> sequence;
 
     // The events, in the order typed; the engine runs each of them once.
     // eventCount counts every event ever posted, the engine keeps its own
     // count of those it has run.  An event is posted after the settings
-    // or sequence it goes with are published.  Should a whole queue's worth arrive within
-    // one audio block, the oldest are overwritten.
+    // or sequence it goes with are published, except Stop.  Should a whole
+    // queue's worth arrive within one audio block, the oldest are
+    // overwritten.
     static constexpr unsigned kEventQueueSize = 1024; // power of two
     std::atomic<TrackEvent> events[kEventQueueSize] = {};
+    std::atomic<float> pitches[kEventQueueSize] = {}; // typed when the event was posted
     std::atomic<unsigned> eventCount{0};
 
-    SequencerState seqStaging;
-    std::atomic<bool> seqReady{false};
+    TrackEvent event(unsigned i) const
+    {
+        return events[i % kEventQueueSize].load(std::memory_order_relaxed);
+    }
+    float pitch(unsigned i) const
+    {
+        return pitches[i % kEventQueueSize].load(std::memory_order_relaxed);
+    }
 };
 
 }} // namespace ideath::repl
