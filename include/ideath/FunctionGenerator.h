@@ -15,6 +15,8 @@ public:
     FunctionGenerator() = default;
 
     void prepare(float sampleRate);
+    /// Back to the start; settings are kept, so a cycling generator starts
+    /// its first cycle again and any other goes idle.
     void reset();
 
     /// Rise segment time in seconds.  Clamped to [0.001, 4.0].

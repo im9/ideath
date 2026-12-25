@@ -73,8 +73,8 @@ constexpr uint8_t kAlgorithms[32][6] = {
 int carrierCountFor(int algorithm)
 {
     int count = 0;
-    for (int op = 0; op < 6; ++op)
-        if ((kAlgorithms[algorithm][op] & (OUT_BUS_MASK | OUT_BUS_ADD)) == OUT_BUS_ADD)
+    for (int op = 0; op < DXFMSynth::kNumOperators; ++op)
+        if (DXFMSynth::isCarrier(algorithm, op))
             ++count;
     return count;
 }
@@ -85,7 +85,15 @@ bool DXFMSynth::isCarrier(int algorithm, int op)
 {
     if (algorithm < 0 || algorithm >= kNumAlgorithms) return false;
     if (op < 0 || op >= kNumOperators) return false;
-    return (kAlgorithms[algorithm][op] & OUT_BUS_ADD) != 0;
+    // Output bus 0 is the main output; OUT_BUS_ADD alone also marks the
+    // modulators that add to bus 1 or 2.
+    return (kAlgorithms[algorithm][op] & (OUT_BUS_MASK | OUT_BUS_ADD)) == OUT_BUS_ADD;
+}
+
+DXFMSynth::DXFMSynth()
+    : carrierCount_(carrierCountFor(algorithm_))
+{
+    lfo_.setRate(5.0f);
 }
 
 void DXFMSynth::prepare(float sampleRate)
@@ -94,10 +102,6 @@ void DXFMSynth::prepare(float sampleRate)
     for (auto& op : ops_) op.prepareAndReset(sampleRate_);
     fade_.prepare(sampleRate_);
     lfo_.prepare(sampleRate_);
-    lfo_.setWaveform(LFO::Waveform::Sine);
-    lfo_.setPolarity(LFO::Polarity::Bipolar);
-    lfo_.setRate(5.0f);
-    carrierCount_ = carrierCountFor(algorithm_);
     reset();
 }
 
@@ -332,11 +336,8 @@ float DXFMSynth::renderOperators()
         }
 
         // --- LFO pitch modulation (PM) ---
-        // Apply as a one-sample phase offset scaled by pmSens × max range
-        // (=±0.5 radians at lfoMod=1, pmSens=1 — roughly ±5% pitch wobble).
-        // Documented as "±100 cents at depth=1, pmSens=1" in the header;
-        // the implementation uses a sine approximation, not literal cents,
-        // so the perceived range is similar but not exact.
+        // A phase offset of up to ±0.5 rad, not a frequency ratio: see
+        // setPMSensitivity for the pitch deviation that gives.
         const float pmOffset = lfoMod * op.pmSens * 0.5f;
 
         // --- Phase advance + sine generation ---
@@ -388,9 +389,10 @@ float DXFMSynth::renderOperators()
     feedbackTail_ = newFeedback;
 
     // Normalise by carrier count so the output level is comparable across
-    // algorithms (alg 1 = 2 carriers vs alg 32 = 6 carriers).  ×0.85 keeps
-    // a small headroom for transient overshoot.  Velocity is already in
-    // each operator's output (velFactor), so it is not applied here.
+    // algorithms (alg 1 = 2 carriers vs alg 32 = 6 carriers).  ×0.85
+    // leaves some headroom; only LFO AM goes above it (×2 at most).
+    // Velocity is already in each operator's output (velFactor), so it is
+    // not applied here.
     const float scale = (carrierCount_ > 0)
         ? (0.85f / static_cast<float>(carrierCount_))
         : 0.85f;

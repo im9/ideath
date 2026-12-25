@@ -128,6 +128,23 @@ The format is based on Keep a Changelog, adapted for the project's current stage
   `LowPassGateVoice` through its carrier): the frequency is kept in Hz across
   `prepare()`; 440 Hz set at 44.1 kHz played at 958 Hz after a prepare at 96 kHz.
   `UnisonOscillator` keeps the value set, not the one clamped to Nyquist
+- `AdsrEnvelope` with a curve: a `noteOff` or `noteOn` during the attack, and a
+  second one during a release or retrigger fade, no longer jump the output (by
+  up to 0.25 at curve ±1). At curve < 0 releases and fades run down to
+  their thresholds instead of being cut off above them (by up to 0.003 and
+  0.03), so `isActive()` holds up to twice as long there. Curve 0 is
+  bit-identical
+- `FunctionGenerator`: a cycling generator starts again after `reset()` and
+  `prepare()`; it stayed at 0 for good. Cycle switched on and off again before
+  a sample is processed no longer plays one cycle
+- `LFO`: the phase runs in double. In float it stalled at 0.001 Hz, ran
+  3.5 % fast at 0.01 Hz and drifted by 0.02 cycles a minute at 5 Hz.
+  Quantize no longer samples twice when the phase wraps to exactly 0
+- `BandlimitedNoise`: seed 0 no longer sticks at −1; it plays as `Noise(0)`
+- `DXFMSynth`: `prepare()` keeps the LFO shape and rate (it went back to a 5 Hz
+  sine), and `isCarrier` no longer counts 20 modulators as carriers.
+  Documentation corrected: ratio 0–32, PM sensitivity ±0.5 rad of phase (not
+  ±100 cents), output ±0.85, ±1.7 with full LFO AM (not ±1.5)
 - REPL servers: an idle TCP client no longer blocks the other clients or
   `quit`, nor does a viewer that never finishes its WebSocket handshake. A slow
   viewer misses whole frames instead of getting a cut one and being

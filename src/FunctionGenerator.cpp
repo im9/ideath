@@ -20,10 +20,10 @@ void FunctionGenerator::reset()
 {
     phase_ = 0.0f;
     currentValue_ = 0.0f;
+    // cycle_ is a setting and survives; process() starts the next cycle, so
+    // one switched off before then does not sound.
     stage_ = Stage::Idle;
     eocPending_ = false;
-    // cycle_ left at its user-set value: reset() is a state reset, not a
-    // configuration reset.  Tests rely on cycle_ surviving reset.
 }
 
 void FunctionGenerator::setRise(float seconds)
@@ -49,14 +49,7 @@ void FunctionGenerator::setCurve(float curve)
 
 void FunctionGenerator::setCycle(bool on)
 {
-    cycle_ = on;
-    if (on && stage_ == Stage::Idle)
-    {
-        // Auto-start from Idle so that turning cycle on behaves as an LFO
-        // run-switch without needing an explicit trigger().
-        phase_ = 0.0f;
-        stage_ = Stage::Rise;
-    }
+    cycle_ = on; // from Idle, process() starts the first cycle
 }
 
 void FunctionGenerator::trigger()
@@ -103,6 +96,8 @@ bool FunctionGenerator::consumeEoc()
 
 float FunctionGenerator::process()
 {
+    if (cycle_ && stage_ == Stage::Idle)
+        stage_ = Stage::Rise; // phase_ is 0 when idle
     switch (stage_)
     {
         case Stage::Idle:

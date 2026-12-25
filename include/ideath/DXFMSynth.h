@@ -33,7 +33,7 @@ public:
 
     enum class LFOShape : int { Sine, Triangle, Square, Saw, SampleHold };
 
-    DXFMSynth() = default;
+    DXFMSynth();
 
     void prepare(float sampleRate);
     void reset();
@@ -56,7 +56,8 @@ public:
     static bool isCarrier(int algorithm, int op);
 
     // --- Per-operator parameters (op index 0..5) ---
-    /// Frequency ratio (0.5 - 32.0) applied to base note frequency.
+    /// Frequency ratio (0.0 - 32.0) applied to base note frequency.  At 0 the
+    /// operator's phase stands still.
     void setRatio(int op, float ratio);
     /// Fine detune in cents (±100).  Multiplicative on top of `setRatio`.
     void setDetune(int op, float cents);
@@ -73,14 +74,16 @@ public:
 
     /// Velocity sensitivity (0.0 = ignore velocity, 1.0 = full velocity tracking).
     void setVelocitySensitivity(int op, float sens);
-    /// LFO pitch modulation sensitivity per op (0.0 - 1.0).  At 1.0 with LFO
-    /// depth=1.0, the LFO swings the op's frequency by ±100 cents.
+    /// LFO phase modulation sensitivity per op (0.0 - 1.0).  At 1.0 with LFO
+    /// depth=1.0, the LFO shifts the op's phase by ±0.5 rad.  With the sine
+    /// LFO that is a vibrato of ±0.5 × LFO rate in Hz at any pitch: ±2.5 Hz
+    /// at 5 Hz, ±10 cents on A4.  Square, saw and S&H step the phase.
     void setPMSensitivity(int op, float sens);
     /// LFO amplitude modulation sensitivity per op (0.0 - 1.0).  At 1.0 with
     /// LFO depth=1.0, the LFO modulates op amplitude over [0, 2× nominal].
     void setAMSensitivity(int op, float sens);
 
-    // --- Global LFO ---
+    // --- Global LFO (sine at 5 Hz until set) ---
     void setLFOShape(LFOShape s);
     void setLFORate(float hz);
     /// Overall LFO depth (0.0 - 1.0); per-op PMS/AMS scale this further.
@@ -114,7 +117,7 @@ private:
     float baseFreq_ = 440.0f;
     float velocity_ = 1.0f;
     int algorithm_ = kNumAlgorithms - 1;  // DX7 alg 32 (additive) as default
-    int carrierCount_ = 1;                // recomputed on setAlgorithm
+    int carrierCount_;                    // recomputed on setAlgorithm
 
     Operator ops_[kNumOperators];
     LFO lfo_;

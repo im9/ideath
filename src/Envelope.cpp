@@ -60,6 +60,11 @@ float DecayEnvelope::process()
 
 // ---- AdsrEnvelope ----
 
+namespace {
+// −60 dB: a note-on fades from above this and starts its attack below it.
+constexpr float kRetriggerFloor = 0.001f;
+}
+
 void AdsrEnvelope::prepare(float sampleRate)
 {
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
@@ -81,6 +86,7 @@ void AdsrEnvelope::applyTimes()
 void AdsrEnvelope::reset()
 {
     level_ = 0.0f;
+    out_ = 0.0f;
     stage_ = Stage::Idle;
     releaseStartLevel_ = 0.0f;
     attackStartLevel_ = 0.0f;
@@ -132,21 +138,21 @@ void AdsrEnvelope::noteOn()
     // retrigger fade (~1ms) before starting the new attack.  This prevents
     // clicks when the downstream signal chain (filter, saturation) carries
     // energy from the previous note.
-    if (stage_ != Stage::Idle && level_ > 0.001f)
+    if (stage_ != Stage::Idle && std::max(level_, out_) > kRetriggerFloor)
     {
-        // Curve-aware retrigger: reuse the release-curve normalisation so
-        // the fade stays continuous with the previous segment regardless
-        // of curve_.  When we're already in Release we keep the existing
-        // releaseStartLevel_ from noteOff (the release branch's reference
-        // point) — overwriting it would break continuity with the curved
-        // release.  From any other stage we capture the current level_
-        // as the new reference.
-        if (stage_ != Stage::Release)
-            releaseStartLevel_ = level_;
+        // A fall already in progress keeps its reference level, so the
+        // bent output stays continuous; any other segment is left at its
+        // output, which a bent attack puts away from level_.
+        if (stage_ != Stage::Release && stage_ != Stage::Retrigger)
+            releaseStartLevel_ = level_ = out_;
         stage_ = Stage::Retrigger;
     }
     else
     {
+        // At curve < 0 the attack is steep at 0: start it where its output
+        // is the present one.
+        if (curve_ < 0.0f)
+            level_ = std::pow(out_, 1.0f / curveExponent_);
         stage_ = Stage::Attack;
     }
     attackStartLevel_ = 0.0f;
@@ -169,12 +175,12 @@ void AdsrEnvelope::loopToAttack()
 
 void AdsrEnvelope::noteOff()
 {
-    if (stage_ != Stage::Idle)
+    // A release in progress runs on.
+    if (stage_ != Stage::Idle && stage_ != Stage::Release)
     {
-        // Capture the level at the moment release begins so the curve
-        // shaper can normalise around it (avoids a discontinuity at the
-        // sustain→release boundary when curve_ != 0).
-        releaseStartLevel_ = level_;
+        // Release from the present output, which a bent attack or fade puts
+        // away from level_; the curve shaper normalises around it.
+        releaseStartLevel_ = level_ = out_;
         stage_ = Stage::Release;
     }
 }
@@ -185,7 +191,8 @@ float AdsrEnvelope::process()
     {
         case Stage::Retrigger:
             level_ *= retriggerCoef_;
-            if (level_ < 0.001f)
+            // At curve < 0 the output lies above level_.
+            if ((curve_ < 0.0f ? shapedFall() : level_) < kRetriggerFloor)
             {
                 level_ = 0.0f;
                 stage_ = Stage::Attack;
@@ -233,7 +240,7 @@ float AdsrEnvelope::process()
             break;
 
         case Stage::Release:
-            if (level_ < 1e-5f)
+            if ((curve_ < 0.0f ? out_ : level_) < 1e-5f)
             {
                 level_ = 0.0f;
                 stage_ = Stage::Idle;
@@ -250,21 +257,30 @@ float AdsrEnvelope::process()
             break;
     }
 
-    // --- Curve shaping ---
-    //
-    // The internal `level_` state is left untouched (so the existing linear
-    // attack ramp + exponential release timing are preserved exactly when
-    // curve_ == 0).  Curve only reshapes the *output* of the attack and
-    // release segments via a power law, with the release branch normalised
-    // against the level captured at noteOff so the segment boundary stays
-    // continuous regardless of curve.
-    //
-    // Implementation choice (option A from the spec): a simple pow() shaper
-    // is the cheapest path that integrates with the existing per-sample-factor
-    // engine without disturbing any of its timing math.
-    if (curve_ == 0.0f)
-        return level_;
+    out_ = curve_ == 0.0f ? level_ : shapedOutput();
+    return out_;
+}
 
+// --- Curve shaping ---
+//
+// level_ keeps the linear attack ramp and the exponential falls, whatever
+// the curve; the curve only bends the output of the attack, release and
+// retrigger segments by a power law (the cheapest shaper that leaves the
+// timing maths alone).
+
+// Release / Retrigger, normalised around the level the fall started from: it
+// starts at releaseStartLevel_ and reaches 0 with level_.  Exponent > 1 falls
+// faster, < 1 leaves a longer tail.
+float AdsrEnvelope::shapedFall() const
+{
+    if (releaseStartLevel_ <= 0.0f)
+        return level_;
+    const float ratio = level_ / releaseStartLevel_;
+    return releaseStartLevel_ * std::pow(ratio, curveExponent_);
+}
+
+float AdsrEnvelope::shapedOutput() const
+{
     if (stage_ == Stage::Attack)
     {
         // level_ rises 0 → 1 linearly, so pow(level_, exponent) gives the
@@ -278,23 +294,8 @@ float AdsrEnvelope::process()
         const float span = 1.0f - attackStartLevel_;
         return attackStartLevel_ + span * std::pow((level_ - attackStartLevel_) / span, curveExponent_);
     }
-    if ((stage_ == Stage::Release || stage_ == Stage::Retrigger)
-        && releaseStartLevel_ > 0.0f)
-    {
-        // Normalise: at the start of release/retrigger level_ ==
-        // releaseStartLevel_ so output == releaseStartLevel_ (continuous
-        // with the previous segment).  As level_ → 0 the output also → 0.
-        // exponent > 1 → faster end, exponent < 1 → longer tail.
-        //
-        // Retrigger uses the same formula because it is also an
-        // exponential decay toward zero (just with a much faster
-        // coefficient).  Without this branch, a noteOn during a curved
-        // release would jump from `releaseStartLevel_ * pow(...)` back
-        // up to the bare `level_`, producing exactly the click the
-        // retrigger fade is supposed to suppress.
-        const float ratio = level_ / releaseStartLevel_;
-        return releaseStartLevel_ * std::pow(ratio, curveExponent_);
-    }
+    if (stage_ == Stage::Release || stage_ == Stage::Retrigger)
+        return shapedFall();
     return level_;
 }
 
