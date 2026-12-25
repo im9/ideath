@@ -925,6 +925,22 @@ TEST_CASE("Bench: UnisonOscillator", "[bench]")
         }
         return acc;
     };
+
+    // Host pattern: 7 voices, frequency pushed every sample, note held.
+    ideath::UnisonOscillator held;
+    held.prepare(kSR);
+    held.setVoiceCount(7);
+    held.setDetune(20.0f);
+    BENCHMARK("UnisonOscillator::process (7 v, setFrequency/sample)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+        {
+            held.setFrequency(440.0f);
+            acc += held.process(1.0f);
+        }
+        return acc;
+    };
 }
 
 TEST_CASE("Bench: FMSynth", "[bench]")

@@ -31,6 +31,7 @@
 #include <ideath/ModalResonator.h>
 #include <ideath/GranularProcessor.h>
 #include <ideath/HarmonicOscillator.h>
+#include <ideath/HarmonicWavetable.h>
 #include <ideath/BowedString.h>
 #include <ideath/LowPassGateVoice.h>
 #include <ideath/MultiShapeWavetable.h>
@@ -114,6 +115,7 @@ private:
     BowedString bowed_;
     LowPassGateVoice ping_;
     MultiShapeWavetable multiwt_;
+    HarmonicWavetable harmwt_;
 
     // WavetableBank source: 8 frames, rebuilt on the audio thread one
     // bounded buildStep per block.  Preset frames are computed in prepare()

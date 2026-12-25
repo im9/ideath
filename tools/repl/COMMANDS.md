@@ -34,7 +34,8 @@ See the project wiki for VSCode / Vim integration examples.
 ## Signal Chain
 
 ```
-Source (osc | wt | noise | fm | unison | pluck | modal | harmonic | bowed | ping)
+Source (osc | wt | multiwt | harmwt | bank | noise | fm | dxfm | mfm | unison
+        | pluck | modal | harmonic | bowed | ping)
   → Filter
   → FormantFilter
   → AdsrEnvelope
@@ -77,6 +78,7 @@ Each stage can be independently enabled/disabled. LFO and Portamento act as modu
 | `wt <square\|saw\|tri\|sine> <freq>` | Wavetable source (Game Boy 4-bit, chiptune) |
 | `multiwt <shape\|pos> <freq>` | MultiShapeWavetable source (multi-shape, mipmap anti-aliased). Shape names: `sine`, `square`, `saw`, `tri`, `pulse`, `super`, `metal`, `spec`, `formA`, `formO`. Numeric arg = morph position 0-9 (fractional crossfades between shapes). |
 | `multiwt xfade <on\|off>` | Fractional crossfade between adjacent mipmap levels, so a pitch sweep across a level boundary has no spectral step (off: the hard level switch). The REPL reads `multiwt` with `readAt` on its own double-precision phase through the sync corrector (one sample of latency), so its output is not sample-identical with REPL builds before `bank` / `tpm` / `tsync` existed even with the crossfade off; the library's `process()` is. |
+| `harmwt <morph> <freq>` | HarmonicWavetable source: 128 tables, table n holding the first n harmonics at amplitude 1/h, crossfaded by morph 0-1 (0 = sine, 1 = all 128, saw-like). The tables are not chosen by pitch, so harmonics above Nyquist alias. Between two tables the upper one sounds too, so the highest harmonic at morph `m` is floor(127·m) + 2 and none folds up to about 22050 / (floor(127·m) + 2) Hz (170 Hz at morph 1; 440 Hz at morph 0.38). Below that, reading 256-sample tables with linear interpolation still leaves inharmonic residue, about −34 dB re the fundamental in all at 172 Hz and morph 1. For clean high notes use `multiwt` or `bank`. |
 | `bank <harm\|drawn> [freq]` | WavetableBank source, 8 frames. `harm`: frames from harmonic amplitudes, ≈ sine → saw (alternating-sign series, so the wrap at phase 0 is continuous); `drawn`: frames from 2048 samples of a phase-distorted sine, smooth → sharp. Each call rebuilds the bank on the audio thread in bounded steps (one per block) while the old bank keeps playing, then crossfades into it over 10 ms. |
 | `bankpos <pos>` | Bank frame position 0-7; fractional values crossfade adjacent frames. |
 | `tpm <index> [ratio]` | Phase modulation of the table sources (`multiwt`, `bank`): a sine at `ratio` × the note frequency (default 1, 0.01-16), peak phase deviation `index` radians (0-25, 0 = off). Above index 1 at ratio 1 the read runs backwards through zero; the mipmap follows the instantaneous increment either way. |

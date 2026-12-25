@@ -19,7 +19,7 @@ static constexpr int kMaxSeqSteps = 64;
 /// The REPL engine runs at a fixed rate (main.cpp opens the device at it).
 inline constexpr float kReplSampleRate = 44100.0f;
 
-enum class SourceType { Oscillator, Wavetable, Noise, FM, Unison, KarplusStrong, Modal, Harmonic, Bowed, Ping, MultiShape, Bank, DXFM, MatrixFM, None };
+enum class SourceType { Oscillator, Wavetable, Noise, FM, Unison, KarplusStrong, Modal, Harmonic, Bowed, Ping, MultiShape, HarmonicWt, Bank, DXFM, MatrixFM, None };
 enum class OscWaveform { Saw, Square };
 enum class WtShape { Square, Saw, Triangle, Sine };
 enum class FilterType { Off, Lowpass, Highpass, Bandpass };
@@ -288,6 +288,10 @@ struct VoiceParams
     // shapes; the REPL command accepts a shape name OR a float position.
     float multiwtPosition = 0.0f;
     bool  multiwtXfade = false;    // fractional crossfade between mipmap levels
+
+    // HarmonicWavetable (128 tables, 1..128 harmonics at 1/h).  Morph 0-1:
+    // 0 = sine, 1 = all 128 harmonics (saw-like).
+    float harmwtMorph = 0.0f;
 
     // WavetableBank (8 frames, crossfaded by `bankPosition` 0-7).  Presets:
     // 0 = harmonic frames (sine-like → saw, alternating-sign series so the

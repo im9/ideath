@@ -76,6 +76,10 @@ ideath REPL commands:
                                 position 0-9 (fractional crossfades between shapes).
   multiwt xfade <on|off>        Crossfade between mipmap levels (no spectral
                                 step when the pitch sweeps across a level).
+  harmwt <morph> <freq>         HarmonicWavetable source: 128 tables with 1-128
+                                harmonics at 1/h. Morph 0-1: sine -> saw-like.
+                                Not band-limited by pitch: harmonics above
+                                Nyquist alias (high morph on high notes).
   bank <harm|drawn> [freq]      WavetableBank source, 8 frames. harm: harmonic
                                 frames, sine-like -> saw; drawn: 2048-sample
                                 frames, phase-distorted sine (smooth -> sharp).
@@ -366,6 +370,18 @@ bool parseCommand(const std::string& line, SharedState& shared)
             else                      pos = parseFloat(a, 0.0f); // numeric morph
             shared.staging.multiwtPosition = pos;
         }
+        if (tokens.size() > 2)
+            shared.staging.frequency = parseFloat(tokens[2], 440.0f);
+        shared.paramsReady.store(true, std::memory_order_release);
+        return true;
+    }
+
+    if (cmd == "harmwt")
+    {
+        // harmwt <morph 0-1> [freq]
+        shared.staging.source = SourceType::HarmonicWt;
+        if (tokens.size() > 1)
+            shared.staging.harmwtMorph = std::clamp(parseFloat(tokens[1], 0.0f), 0.0f, 1.0f);
         if (tokens.size() > 2)
             shared.staging.frequency = parseFloat(tokens[2], 440.0f);
         shared.paramsReady.store(true, std::memory_order_release);

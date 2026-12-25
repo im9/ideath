@@ -22,13 +22,15 @@ public:
     static constexpr int kDriftControlInterval = 32;
 
     /// Largest drift amount, and largest detune offset of any voice from the
-    /// centre: 127 octaves, so the pitch ratio 2^(cents / 1200) stays a
-    /// finite float (2^128 overflows, and the drift interpolation then
-    /// computes inf − inf).  The voices clamp their frequency to Nyquist
-    /// long before, so the cap is never heard.
-    static constexpr float kMaxCents = 1200.0f * 127.0f;
+    /// centre: 120 octaves.  The pitch ratio 2^(cents / 1200) must stay a
+    /// finite float (< 2^128), and so must the drift interpolation, which for
+    /// a voice joining mid-interval reaches kDriftControlInterval = 2^5 times
+    /// that ratio: 2^125.  An infinity there would leave inf − inf = NaN in
+    /// the drift state.  The voices clamp their frequency to Nyquist long
+    /// before, so the cap is never heard.
+    static constexpr float kMaxCents = 1200.0f * 120.0f;
 
-    UnisonOscillator() = default;
+    UnisonOscillator() { prepare(44100.0f); }
 
     void prepare(float sampleRate);
     void reset();
@@ -36,7 +38,9 @@ public:
     /// Set number of unison voices (clamped to [1, kMaxVoices]).
     void setVoiceCount(int count);
 
-    /// Set center frequency in Hz.
+    /// Set center frequency in Hz (default 440), clamped to [0, Nyquist].
+    /// Returns at once when the clamped value equals the current one, so it
+    /// is cheap to call every sample.
     void setFrequency(float freqHz);
 
     /// Set detune spread in cents (total spread, symmetric around center;

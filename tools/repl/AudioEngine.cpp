@@ -40,6 +40,7 @@ void AudioEngine::prepare(float sampleRate)
     bowed_.prepare(sampleRate);
     ping_.prepare(sampleRate);
     multiwt_.prepare(sampleRate);
+    harmwt_.prepare(sampleRate);
 
     // WavetableBank presets, computed here (off the audio thread) so a
     // rebuild on the audio thread only copies them in.
@@ -188,6 +189,9 @@ void AudioEngine::applyPendingState(SharedState& shared)
         // selection per command).
         multiwt_.setShapePosition(params_.multiwtPosition);
         multiwt_.setMipmapCrossfade(params_.multiwtXfade);
+
+        // HarmonicWavetable: morph position is block-rate.
+        harmwt_.setMorphPosition(params_.harmwtMorph);
 
         // DXFMSynth: algorithm + per-op ratio/level/feedback are block-rate.
         // Feedback is applied to every op (only the algorithm's feedback op
@@ -746,6 +750,11 @@ std::pair<float, float> AudioEngine::process()
             // tone / damping / brightness applied in applyPendingState.
             ping_.setFrequency(freq);
             sample = ping_.process();
+            break;
+
+        case SourceType::HarmonicWt:
+            harmwt_.setFrequency(freq);
+            sample = harmwt_.process();
             break;
 
         case SourceType::MultiShape:
