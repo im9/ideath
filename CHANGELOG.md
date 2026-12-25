@@ -124,6 +124,15 @@ The format is based on Keep a Changelog, adapted for the project's current stage
   sounding voice (a step of up to 0.77)
 - REPL: `fm` and `dxfm` were silent (their operator envelopes were never set),
   and the sequencer ignored a new `fm` patch until the next `note`
+- REPL: a `loop` action ran again with every later command (a playing loop
+  jumped to its start, a recording started over), and of several sent together
+  only the last one ran
+- REPL: commands sent together take effect in the order typed. `stop` then a
+  source, `release` then `note` or `seq stop` then `note` left the track
+  silent; `mfm` with `note` then `release` droned on
+- REPL: `stop` lifts the bow of a `bowed` note, which sounded on when the
+  source was selected again
+- REPL: `bank` sent together with a `preset` could keep the old bank
 - REPL: `mfm` no longer plays the rest of a stopped note when it is selected
   again
 - `UnisonOscillator`: adding voices under an extreme drift (≈ 125 octaves) no

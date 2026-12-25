@@ -219,3 +219,151 @@ TEST_CASE("REPL: the sequencer plays the fm patch that was typed", "[repl][fm]")
     track.render(0.1f);
     CHECK_THAT(track.render(0.2f).peak, WithinAbs(std::tanh(0.5f * 0.85f * 0.2f), 1.3e-4f));
 }
+
+namespace {
+
+// Two tracks get the same loop commands; the second also gets another
+// command, one that changes nothing, after each of them.  Their outputs must
+// not differ.
+void requireLoopUndisturbed(std::initializer_list<const char*> loopLines)
+{
+    Track plain;
+    Track disturbed;
+    for (Track* t : { &plain, &disturbed })
+        t->send({"osc saw 220", "vol 0.5"});
+    for (const char* line : loopLines)
+    {
+        plain.send({line});
+        disturbed.send({line});
+        for (int block = 0; block < 60; ++block) // 0.17 s
+        {
+            if (block == 25) disturbed.send({"vol 0.5"});
+            for (Track* t : { &plain, &disturbed })
+                t->engine->applyPendingState(*t->shared);
+            INFO("after " << line << ", block " << block);
+            for (int i = 0; i < kBlock; ++i)
+                REQUIRE(plain.engine->process().first == disturbed.engine->process().first);
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("REPL: a loop command runs once", "[repl][loop]")
+{
+    SECTION("play") { requireLoopUndisturbed({"loop rec", "loop stop", "loop play"}); }
+    SECTION("record") { requireLoopUndisturbed({"loop rec", "loop play", "loop stop", "loop play"}); }
+    SECTION("overdub") { requireLoopUndisturbed({"loop rec", "loop stop", "loop dub", "loop play"}); }
+}
+
+TEST_CASE("REPL: commands in one audio block take effect in order", "[repl]")
+{
+    // Each pair ends on a sounding note, so the level is that of the same
+    // note alone.  Over 0.2 s (≥ 44 cycles) a window that cuts a cycle
+    // anywhere moves the mean square by at most one cycle in 44, 2.3 %, and
+    // the rms by half of it.
+    // The sequence holds its first step for 1.6 s (80 % of a beat at 30 BPM)
+    // at velocity 0.7, so a step in place of the note is 3 dB too low.
+    struct Case { const char* setup; const char* before; const char* first; const char* second; };
+    const char* env = "env 0.001 0.01 1 0.01";
+    const char* seq = "seq A3 A3 30";
+    const Case c = GENERATE_COPY(Case{"osc saw 220", "note A3", "stop", "osc saw 330"},
+                                 Case{env, "note A3", "release", "note A4"},
+                                 Case{env, seq, "seq stop", "note A4"},
+                                 Case{env, "note A3", seq, "note A4"});
+    INFO(c.before << ", " << c.first << ", " << c.second);
+
+    Track alone;
+    Track track;
+    for (Track* t : { &alone, &track })
+        t->send({"osc saw 220", c.setup});
+    track.send({c.before});
+    track.render(0.2f);
+    track.send({c.first, c.second});
+    alone.send({c.second});
+    for (Track* t : { &alone, &track })
+        t->render(0.1f); // fades and envelopes, 10 ms, long settled
+    const double expected = alone.render(0.2f).rms;
+    REQUIRE(expected > 0.1); // a saw at volume 0.5: 0.5 / √3 = 0.29 before the tanh
+    CHECK_THAT(track.render(0.2f).rms, WithinAbs(expected, 0.012 * expected));
+}
+
+TEST_CASE("REPL: a note released in the same audio block ends", "[repl]")
+{
+    // Releases flush at −100 dB, 5/3 of their time to −60 dB: 0.33 s for the
+    // operators' 0.2 s, sooner for the envelope's 10 ms.
+    struct Case { const char* source; const char* env; };
+    const Case c = GENERATE(Case{"osc saw 220", "env 0.001 0.01 1 0.01"},
+                            Case{"fm 0 1:1 1:0 1:0 1:0", "env off"},
+                            Case{"mfm 220", "env off"});
+    INFO(c.source);
+    Track track;
+    track.send({c.source, c.env, "note A3", "release"});
+    track.render(0.4f);
+    CHECK(track.render(0.1f).peak == 0.0f);
+}
+
+TEST_CASE("REPL: stop lifts the bow", "[repl][bowed]")
+{
+    // At damping 1 the string rings 1 s to −60 dB, so 2 s after the stop it
+    // is 120 dB down, under −80 dB of the bowed level with room for the bow
+    // to settle; a bow still down keeps it there.
+    Track track;
+    track.send({"bowed 220 0.6 0.1 1", "note A3"});
+    track.render(0.5f);
+    const double bowed = track.render(0.2f).rms;
+    REQUIRE(bowed > 0.01); // it speaks
+    track.send({"stop"});
+    track.render(0.1f);
+    track.send({"bowed 220 0.6 0.1 1"});
+    track.render(2.0f);
+    CHECK(track.render(0.2f).rms < 1e-4 * bowed);
+}
+
+TEST_CASE("REPL: loop commands in one audio block all run, in order", "[repl][loop]")
+{
+    // The stop must survive the commands after it: a loop at mix 1 hides the
+    // source, a recording that goes on lets it through.
+    Track saw;
+    Track noise;
+    for (Track* t : { &saw, &noise })
+    {
+        t->send({"osc saw 220", "loop mix 1", "loop rec"});
+        t->render(0.2f);
+        t->send({"loop stop"});
+        for (int i = 0; i < 100; ++i) t->send({"loop play"});
+        t->render(0.01f);
+    }
+    noise.send({"noise"});
+    saw.engine->applyPendingState(*saw.shared);
+    noise.engine->applyPendingState(*noise.shared);
+    for (int i = 0; i < 8820; ++i) // 0.2 s, a whole loop
+        REQUIRE(saw.engine->process().first == noise.engine->process().first);
+}
+
+TEST_CASE("REPL: bank rebuilds after a preset", "[repl][bank]")
+{
+    // Whatever bank was built before, `bank harm` plays the harmonic one.
+    // Both tracks get their commands in the same blocks, so their phases
+    // agree; the filter's memory of the old bank and the 10 ms swap fade are
+    // gone after 1 s, up to rounding (1e-5 = −100 dB).
+    Track same;
+    Track other;
+    same.send({"bank harm 220"});
+    other.send({"bank drawn 220"});
+    for (Track* t : { &same, &other })
+    {
+        t->render(0.5f);
+        t->send({"preset acid", "env off", "bankpos 7", "bank harm 220"});
+        t->render(1.0f);
+        t->engine->applyPendingState(*t->shared);
+    }
+    float peak = 0.0f;
+    for (int i = 0; i < 4410; ++i)
+    {
+        const float x = same.engine->process().first;
+        peak = std::max(peak, std::fabs(x));
+        REQUIRE_THAT(other.engine->process().first, WithinAbs(x, 1e-5f));
+    }
+    CHECK(peak > 0.01f); // −40 dB: something was compared
+}
