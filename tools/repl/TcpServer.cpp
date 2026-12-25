@@ -1,14 +1,43 @@
 #include "TcpServer.h"
 
-#include <iostream>
+#include <algorithm>
 #include <sstream>
-#include <cstring>
-#include <unistd.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
+#include <utility>
+#include <vector>
+
+#include <poll.h>
 
 namespace ideath { namespace repl {
+
+namespace {
+
+struct Client
+{
+    int fd;
+    std::string input;
+};
+
+/// Read what has arrived. Returns true once the client has finished sending.
+///
+/// Reading everything there is, not one chunk a round, keeps clients in order:
+/// one that was done before the next connected runs first. The limit is there
+/// for a client that never stops sending.
+bool receive(Client& client)
+{
+    constexpr size_t kMaxPerRound = 1 << 20;
+    char chunk[4096];
+    for (size_t total = 0; total < kMaxPerRound;)
+    {
+        const ssize_t n = ::read(client.fd, chunk, sizeof(chunk));
+        if (n <= 0)
+            return n == 0 || !net::shouldRetry();
+        client.input.append(chunk, static_cast<size_t>(n));
+        total += static_cast<size_t>(n);
+    }
+    return false;
+}
+
+} // namespace
 
 TcpServer::TcpServer(int port)
     : m_port(port)
@@ -20,95 +49,99 @@ TcpServer::~TcpServer()
     stop();
 }
 
-void TcpServer::start(CommandHandler handler)
+bool TcpServer::start(CommandHandler handler)
 {
+    stop();
+
+    if (!m_wake.open("tcp"))
+        return false;
+    m_listenFd = net::listenLoopback(m_port, "tcp");
+    if (m_listenFd < 0)
+        return false;
+
     m_handler = std::move(handler);
     m_running = true;
     m_thread = std::thread(&TcpServer::run, this);
+    return true;
 }
 
 void TcpServer::stop()
 {
+    if (!m_thread.joinable())
+        return;
+
     m_running = false;
+    m_wake.notify();
+    m_thread.join();
 
-    // Close the listening socket to unblock accept()
-    if (m_listenFd >= 0)
-    {
-        ::close(m_listenFd);
-        m_listenFd = -1;
-    }
-
-    if (m_thread.joinable())
-        m_thread.join();
+    ::close(m_listenFd);
+    m_listenFd = -1;
+    m_wake.close();
 }
 
 void TcpServer::run()
 {
-    m_listenFd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (m_listenFd < 0)
-    {
-        std::cerr << "[tcp] Failed to create socket." << std::endl;
-        return;
-    }
-
-    int opt = 1;
-    ::setsockopt(m_listenFd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // 127.0.0.1 only
-    addr.sin_port = htons(static_cast<uint16_t>(m_port));
-
-    if (::bind(m_listenFd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0)
-    {
-        if (m_running)
-            std::cerr << "[tcp] Failed to bind port " << m_port << ": " << std::strerror(errno) << std::endl;
-        ::close(m_listenFd);
-        m_listenFd = -1;
-        return;
-    }
-
-    if (::listen(m_listenFd, 4) < 0)
-    {
-        if (m_running)
-            std::cerr << "[tcp] Failed to listen: " << std::strerror(errno) << std::endl;
-        ::close(m_listenFd);
-        m_listenFd = -1;
-        return;
-    }
-
-    std::cout << "[tcp] Listening on 127.0.0.1:" << m_port << std::endl;
+    std::vector<Client> clients;
+    std::vector<pollfd> polled;
+    net::AcceptState accepting;
 
     while (m_running)
     {
-        int clientFd = ::accept(m_listenFd, nullptr, nullptr);
-        if (clientFd < 0)
-            break; // socket closed or error
+        // poll() skips negative descriptors
+        polled.clear();
+        polled.push_back({ m_wake.fd(), POLLIN, 0 });
+        polled.push_back({ accepting.pause ? -1 : m_listenFd, POLLIN, 0 });
+        for (const Client& client : clients)
+            polled.push_back({ client.fd, POLLIN, 0 });
 
-        // Read all data from this connection
-        std::string buf;
-        char chunk[1024];
-        ssize_t n;
-        while ((n = ::read(clientFd, chunk, sizeof(chunk))) > 0)
-            buf.append(chunk, static_cast<size_t>(n));
-
-        ::close(clientFd);
-
-        // Process each line as a separate command
-        std::istringstream stream(buf);
-        std::string line;
-        while (std::getline(stream, line))
+        const int ready = ::poll(polled.data(), static_cast<nfds_t>(polled.size()),
+                                 accepting.pause ? net::kAcceptRetryMs : -1);
+        accepting.pause = false;
+        if (ready < 0)
         {
-            if (line.empty())
+            if (net::shouldRetry())
                 continue;
-            // Strip trailing \r
-            if (!line.empty() && line.back() == '\r')
-                line.pop_back();
-            if (line.empty())
-                continue;
-
-            m_handler(line);
+            std::cerr << "[tcp] Failed to poll: " << std::strerror(errno) << std::endl;
+            break;
         }
+
+        for (size_t i = 0; i < clients.size() && m_running; ++i)
+        {
+            Client& client = clients[i];
+            if (polled[i + 2].revents == 0 || !receive(client))
+                continue;
+            ::close(client.fd);
+            client.fd = -1;
+            runCommands(client.input);
+        }
+        clients.erase(std::remove_if(clients.begin(), clients.end(),
+                                     [](const Client& client) { return client.fd < 0; }),
+                      clients.end());
+
+        if (polled[1].revents != 0)
+        {
+            const int fd = net::acceptClient(m_listenFd, accepting, "tcp");
+            if (fd >= 0)
+                clients.push_back({ fd, {} });
+        }
+    }
+
+    for (const Client& client : clients)
+        if (client.fd >= 0)
+            ::close(client.fd);
+}
+
+void TcpServer::runCommands(const std::string& text)
+{
+    std::istringstream stream(text);
+    std::string line;
+    while (m_running && std::getline(stream, line))
+    {
+        // Strip trailing \r
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (!line.empty())
+            m_handler(line);
     }
 }
 
