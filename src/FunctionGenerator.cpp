@@ -49,14 +49,7 @@ void FunctionGenerator::setCurve(float curve)
 
 void FunctionGenerator::setCycle(bool on)
 {
-    cycle_ = on;
-    if (on && stage_ == Stage::Idle)
-    {
-        // Auto-start from Idle so that turning cycle on behaves as an LFO
-        // run-switch without needing an explicit trigger().
-        phase_ = 0.0f;
-        stage_ = Stage::Rise;
-    }
+    cycle_ = on; // from Idle, process() starts the first cycle
 }
 
 void FunctionGenerator::trigger()

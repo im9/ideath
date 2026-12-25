@@ -626,3 +626,14 @@ TEST_CASE("FunctionGenerator: cycle switched off right after reset stays idle", 
         REQUIRE(fg.process() == 0.0f);
     REQUIRE_FALSE(fg.consumeEoc());
 }
+
+TEST_CASE("FunctionGenerator: cycle switched on and off again before a sample stays idle", "[fg][cycle]")
+{
+    // As after reset(): with no sample in between, no cycle has begun.
+    auto fg = makeFG(kSampleRate, 0.01f, 0.02f, 0.0f, /*cycle=*/true);
+    fg.setCycle(false);
+    REQUIRE_FALSE(fg.isActive());
+    for (int i = 0; i < 2000; ++i) // a cycle is 1323 samples
+        REQUIRE(fg.process() == 0.0f);
+    REQUIRE_FALSE(fg.consumeEoc());
+}

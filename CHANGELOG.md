@@ -124,7 +124,8 @@ The format is based on Keep a Changelog, adapted for the project's current stage
   0.03), so `isActive()` holds up to twice as long there. Curve 0 is
   bit-identical
 - `FunctionGenerator`: a cycling generator starts again after `reset()` and
-  `prepare()`; it stayed at 0 for good
+  `prepare()`; it stayed at 0 for good. Cycle switched on and off again before
+  a sample is processed no longer plays one cycle
 - `LFO`: the phase runs in double. In float it stalled at 0.001 Hz, ran
   3.5 % fast at 0.01 Hz and drifted by 0.02 cycles a minute at 5 Hz.
   Quantize no longer samples twice when the phase wraps to exactly 0
