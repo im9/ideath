@@ -94,6 +94,7 @@ ideath REPL commands:
                                 step + PolyBLAMP slope).
   noise                         Noise source
   fm <algo> [ratios] [levels]   FM synth source (YM2612 chiptune, algo 0-7)
+  fmfb <op 0-3> <amount>        Operator self-feedback for fm
   dxfm <algo 1-32> [r1:l1 ... r6:l6]
                                 DXFMSynth source (DX7-style, 32 algorithms,
                                 6 operators). Left-to-right: OP1, OP2, ... OP6.
@@ -225,6 +226,8 @@ ideath REPL commands:
   granular seed <n>             Grain RNG seed (32-bit unsigned)
   granular keepphase [on|off]   Rate changes keep the spawn phase
   loop <rec|stop|play|dub|off>  Looper (record, overdub, play)
+  loop feedback <0-1>           What an overdub pass keeps of the loop
+  loop mix <0-1>                Looper dry/wet mix
   comp <thresh> <ratio> [attack] [release] [makeup]  Compressor (or "comp off")
   mbd <on|off>                  Multiband upward/downward compression
   mbd depth <0-1>               Wet/dry (dry = the crossover's band sum)
@@ -238,6 +241,7 @@ ideath REPL commands:
   mbd <low|mid|high|all> ar <attack> <release>   Gain attack / release (s)
   mbd <low|mid|high|all> gain <dB>               Band output gain
   reverb <room|hall|shimmer|spring> [params]  Reverb (or "reverb off")
+  reverb freeze                 Toggle: hold the reverb tail
   reverb predelay <sec>         Hall/shimmer/spring pre-delay (0-0.12)
   reverb mod <depth> [rate]     Hall/shimmer/spring modulation (depth 0-1,
                                 rate 0.05-5 Hz); depth also detunes the
@@ -265,11 +269,12 @@ ideath REPL commands:
   scope                        Show oscilloscope snapshot (Braille)
   scope on                     Auto-refresh scope (every 500ms)
   scope off                    Stop scope
+  spectrum [on|off]            Spectrum snapshot, or auto-refresh like scope
   track <n>                    Switch active track (1-8)
   track <n> mute|solo|vol <v>  Track mixing controls
   porta <time>                 Portamento time in seconds
   vol <0.0-1.0>                Master volume
-  stop                         Silence and reset
+  stop                         Stop the source and sequence (reverbs and echoes ring out)
   help                         Show this message
   quit / exit                  Exit
 )" << std::endl;
@@ -320,21 +325,33 @@ void setOrToggle(const Tokens& tokens, size_t i, bool& value)
 void postEvent(SharedState& shared, TrackEvent event)
 {
     const unsigned count = shared.eventCount.load(std::memory_order_relaxed);
-    shared.events[count % SharedState::kEventQueueSize].store(event, std::memory_order_relaxed);
+    const unsigned slot = count % SharedState::kEventQueueSize;
+    shared.events[slot].store(event, std::memory_order_relaxed);
+    shared.pitches[slot].store(shared.staging.frequency, std::memory_order_relaxed);
     shared.eventCount.store(count + 1, std::memory_order_release);
 }
 
 /// Hand the staged parameters / sequence to the audio thread.
 void publishParams(SharedState& shared)
 {
-    shared.paramsReady.store(true, std::memory_order_release);
-    postEvent(shared, TrackEvent::Settings);
+    shared.params.publish(shared.staging);
+    if (shared.sourceSelected)
+        postEvent(shared, TrackEvent::Source);
+    shared.sourceSelected = false;
+}
+
+/// Selects the source even if it is the current one: it takes the staged
+/// pitch and sounds, which a change of any other setting does not make it do.
+void selectSource(SharedState& shared, SourceType source)
+{
+    shared.staging.source = source;
+    shared.sourceSelected = true;
 }
 
 void publishSequence(SharedState& shared)
 {
-    shared.seqReady.store(true, std::memory_order_release);
-    postEvent(shared, TrackEvent::Sequence);
+    shared.sequence.publish(shared.seqStaging);
+    postEvent(shared, shared.seqStaging.running ? TrackEvent::SequenceStart : TrackEvent::SequenceStop);
 }
 
 // Matrix operators are 1-6 on the command line, 0-5 in VoiceParams.
@@ -365,7 +382,7 @@ bool parseOpRange(const std::string& s, int& first, int& last)
 void cmdOsc(const Tokens& tokens, SharedState& shared)
 {
     auto& p = shared.staging;
-    p.source = SourceType::Oscillator;
+    selectSource(shared, SourceType::Oscillator);
     if (tokens.size() > 1)
     {
         if (tokens[1] == "saw") p.oscWaveform = OscWaveform::Saw;
@@ -378,7 +395,7 @@ void cmdOsc(const Tokens& tokens, SharedState& shared)
 void cmdWt(const Tokens& tokens, SharedState& shared)
 {
     auto& p = shared.staging;
-    p.source = SourceType::Wavetable;
+    selectSource(shared, SourceType::Wavetable);
     if (tokens.size() > 1)
     {
         if (tokens[1] == "square") p.wtShape = WtShape::Square;
@@ -409,7 +426,7 @@ void cmdMultiwt(const Tokens& tokens, SharedState& shared)
         publishParams(shared);
         return;
     }
-    p.source = SourceType::MultiShape;
+    selectSource(shared, SourceType::MultiShape);
     if (tokens.size() > 1)
     {
         const std::string& a = tokens[1];
@@ -435,7 +452,7 @@ void cmdHarmwt(const Tokens& tokens, SharedState& shared)
 {
     auto& p = shared.staging;
     // harmwt <morph 0-1> [freq]
-    p.source = SourceType::HarmonicWt;
+    selectSource(shared, SourceType::HarmonicWt);
     if (tokens.size() > 1)
         p.harmwtMorph = std::clamp(parseFloat(tokens[1], 0.0f), 0.0f, 1.0f);
     readFloat(tokens, 2, 440.0f, p.frequency);
@@ -446,7 +463,7 @@ void cmdBank(const Tokens& tokens, SharedState& shared)
 {
     auto& p = shared.staging;
     // bank <harm|drawn> [freq]: every call requests a rebuild.
-    p.source = SourceType::Bank;
+    selectSource(shared, SourceType::Bank);
     if (tokens.size() > 1)
         p.bankPreset = (tokens[1] == "drawn") ? 1 : 0;
     readFloat(tokens, 2, 440.0f, p.frequency);
@@ -489,14 +506,14 @@ void cmdTsync(const Tokens& tokens, SharedState& shared)
 void cmdNoise(const Tokens& /*tokens*/, SharedState& shared)
 {
     auto& p = shared.staging;
-    p.source = SourceType::Noise;
+    selectSource(shared, SourceType::Noise);
     publishParams(shared);
 }
 
 void cmdFm(const Tokens& tokens, SharedState& shared)
 {
     auto& p = shared.staging;
-    p.source = SourceType::FM;
+    selectSource(shared, SourceType::FM);
     readInt(tokens, 1, 0, p.fmAlgorithm);
     // fm <algo> <r1:l1> <r2:l2> <r3:l3> <r4:l4>
     // e.g. fm 0 1:1 2:0.5 3:0.3 4:0.2
@@ -525,7 +542,7 @@ void cmdDxfm(const Tokens& tokens, SharedState& shared)
     // Algorithm uses DX7 numbering (1-32) externally; stored internally
     // 0-indexed.  Operator order matches DX7 lingo (OP1..OP6 = op[5]..op[0]),
     // i.e. the first ratio:level slot maps to op[5] (typically a carrier).
-    p.source = SourceType::DXFM;
+    selectSource(shared, SourceType::DXFM);
     if (tokens.size() > 1)
     {
         int algoOneBased = parseInt(tokens[1], 32);
@@ -572,7 +589,7 @@ void cmdMfm(const Tokens& tokens, SharedState& shared)
 {
     auto& p = shared.staging;
     // mfm [freq] [r1 ... r6]
-    p.source = SourceType::MatrixFM;
+    selectSource(shared, SourceType::MatrixFM);
     readFloat(tokens, 1, p.frequency, p.frequency);
     for (size_t i = 2; i < tokens.size() && i - 2 < kMfmOps; ++i)
         p.mfmRatio[i - 2] = std::clamp(parseFloat(tokens[i], 1.0f),
@@ -874,6 +891,7 @@ void cmdReverb(const Tokens& tokens, SharedState& shared)
     if (wordIs(tokens, 1, "off"))
     {
         p.reverbType = ReverbType::Off;
+        p.reverbFreeze = false; // it comes back empty
         publishParams(shared);
         return;
     }
@@ -942,6 +960,7 @@ void cmdReverb(const Tokens& tokens, SharedState& shared)
         return;
     }
 
+    const ReverbType previousType = p.reverbType;
     if (tokens.size() > 1)
     {
         if (tokens[1] == "room") p.reverbType = ReverbType::Room;
@@ -949,6 +968,8 @@ void cmdReverb(const Tokens& tokens, SharedState& shared)
         else if (tokens[1] == "shimmer") p.reverbType = ReverbType::Shimmer;
         else if (tokens[1] == "spring") p.reverbType = ReverbType::Spring;
     }
+    if (p.reverbType != previousType)
+        p.reverbFreeze = false; // it starts empty
 
     // Common params: reverb <type> [size] [damp] [mix]
     readFloat(tokens, 2, 0.5f, p.reverbSize);
@@ -1286,6 +1307,7 @@ void cmdGranular(const Tokens& tokens, SharedState& shared)
     if (wordIs(tokens, 1, "off"))
     {
         p.granularEnabled = false;
+        p.granularFreeze = false; // it comes back empty
     }
     else if (wordIs(tokens, 1, "freeze"))
     {
@@ -1318,6 +1340,8 @@ void cmdGranular(const Tokens& tokens, SharedState& shared)
     }
     else
     {
+        if (!p.granularEnabled)
+            p.granularFreeze = false; // it starts empty
         p.granularEnabled = true;
         readFloat(tokens, 1, 40.0f, p.granularRate);
         readFloat(tokens, 2, 0.08f, p.granularSize);
@@ -1476,6 +1500,7 @@ void cmdPreset(const Tokens& tokens, SharedState& shared)
         if (entry->params.frequency == 440.0f) // default; keep user's freq
             p.frequency = freq;
         p.volume = vol;
+        selectSource(shared, p.source);
         publishParams(shared);
         std::cout << "Preset: " << entry->name << " (" << entry->description << ")" << std::endl;
     }
@@ -1659,7 +1684,7 @@ void cmdSeq(const Tokens& tokens, SharedState& shared)
 void cmdUnison(const Tokens& tokens, SharedState& shared)
 {
     auto& p = shared.staging;
-    p.source = SourceType::Unison;
+    selectSource(shared, SourceType::Unison);
     if (tokens.size() > 1)
     {
         if (tokens[1] == "saw") p.oscWaveform = OscWaveform::Saw;
@@ -1679,7 +1704,7 @@ void cmdPluck(const Tokens& tokens, SharedState& shared)
     // pluck [freq] [decay_sec] [damping 0-1] [exciter 0-1] [tone 0-1]
     // Selects the Karplus-Strong source. Defaults match a comfortable
     // mid-range nylon-string-ish pluck.
-    p.source = SourceType::KarplusStrong;
+    selectSource(shared, SourceType::KarplusStrong);
     readFloat(tokens, 1, 220.0f, p.frequency);
     readFloat(tokens, 2, 1.0f, p.ksDecay);
     readFloat(tokens, 3, 0.3f, p.ksDamping);
@@ -1701,7 +1726,7 @@ void cmdModal(const Tokens& tokens, SharedState& shared)
     // excites the modes; partial ratios are the harmonic series, fund
     // tracks the standard `frequency` field, decay is applied uniformly
     // to all partials, inharmonicity stretches upper partials.
-    p.source = SourceType::Modal;
+    selectSource(shared, SourceType::Modal);
     readFloat(tokens, 1, 220.0f, p.frequency);
     readInt(tokens, 2, 8, p.modalPartials);
     readFloat(tokens, 3, 0.7f, p.modalDecay);
@@ -1747,7 +1772,7 @@ void cmdPing(const Tokens& tokens, SharedState& shared)
     // West Coast LPG voice: carrier (saw/square morph) → LowPassGate.
     // LPG fires on every note-on / sequencer step automatically (see
     // AudioEngine note-on handler).
-    p.source = SourceType::Ping;
+    selectSource(shared, SourceType::Ping);
     readFloat(tokens, 1, 220.0f, p.frequency);
     readFloat(tokens, 2, 1.0f, p.pingTone);
     readFloat(tokens, 3, 0.3f, p.pingDamping);
@@ -1768,7 +1793,7 @@ void cmdBowed(const Tokens& tokens, SharedState& shared)
     // pressure / position / damping are the voice's three controls.
     // Bow velocity is gated by note-on / note-off in the audio engine
     // (set to bowedVelocity on note-on, back to 0 on note-off).
-    p.source = SourceType::Bowed;
+    selectSource(shared, SourceType::Bowed);
     readFloat(tokens, 1, 220.0f, p.frequency);
     readFloat(tokens, 2, 0.6f, p.bowedPressure);
     readFloat(tokens, 3, 0.1f, p.bowedPosition);
@@ -1800,7 +1825,7 @@ void cmdHarmonic(const Tokens& tokens, SharedState& shared)
     // band amplitudes (LOW=partials 1..3, MID=4..7, HIGH=8..32) in
     // [0, 1], shape is within-band linear taper in [0, 1], partials
     // caps the active partial count in [1, 32] as a CPU knob.
-    p.source = SourceType::Harmonic;
+    selectSource(shared, SourceType::Harmonic);
     readFloat(tokens, 1, 220.0f, p.frequency);
     readFloat(tokens, 2, 1.0f, p.harmonicLow);
     readFloat(tokens, 3, 0.5f, p.harmonicMid);
@@ -2179,12 +2204,14 @@ void cmdStop(const Tokens& /*tokens*/, SharedState& shared)
 {
     auto& p = shared.staging;
     auto& seq = shared.seqStaging;
-    p.source = SourceType::None;
-    publishParams(shared);
-    postEvent(shared, TrackEvent::Stop);
-    // Also stop sequencer
     seq.running = false;
-    publishSequence(shared);
+    // First the event: the old source is to fade out before it is gone.
+    postEvent(shared, TrackEvent::Stop);
+    selectSource(shared, SourceType::None);
+    p.reverbFreeze = false; // frozen, they would sound for ever
+    p.granularFreeze = false;
+    if (p.granularSos >= 1.0f) p.granularSos = 0.0f; // the same as a freeze
+    publishParams(shared);
 }
 
 using Handler = void (*)(const Tokens&, SharedState&);

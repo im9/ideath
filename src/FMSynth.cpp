@@ -53,6 +53,20 @@ void FMSynth::noteOff()
         releaseOperators();
 }
 
+void FMSynth::setFrequency(float freqHz)
+{
+    if (!std::isfinite(freqHz)) return;
+    freqHz = std::clamp(freqHz, 0.0f, sampleRate_);
+    if (fade_.isRunning())
+    {
+        fade_.setFrequency(freqHz);
+        return;
+    }
+    if (freqHz == baseFreq_) return;
+    baseFreq_ = freqHz;
+    updatePhaseIncrements();
+}
+
 void FMSynth::releaseOperators()
 {
     for (auto& op : ops_)

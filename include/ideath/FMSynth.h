@@ -28,6 +28,10 @@ public:
     /// during the fade keeps its distance to the noteOn.
     void noteOn(float freqHz, float velocity = 1.0f);
     void noteOff();
+    /// Changes the pitch with the phases running on; may be called every
+    /// sample (glide, vibrato).  Clamped as in noteOn.  While an old note
+    /// fades out it sets the pitch of the one waiting.
+    void setFrequency(float freqHz);
     bool isActive() const;
 
     // --- Algorithm ---

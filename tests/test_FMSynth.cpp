@@ -704,3 +704,50 @@ TEST_CASE("FMSynth: a note from silence always starts at phase 0", "[fmsynth]")
     fm.noteOn(220.0f);
     for (float x : first) REQUIRE(fm.process() == x);
 }
+
+TEST_CASE("FMSynth: setFrequency moves the pitch without a step", "[fmsynth]")
+{
+    // A sine swept from 220 to 880 Hz over 0.5 s, then held.  Phases run on,
+    // so no step exceeds the steepest slope, 0.85 × 2π·880/44100 = 0.107.
+    ideath::FMSynth fm = sineVoice();
+    fm.noteOn(220.0f);
+    float prev = 0.0f;
+    float maxStep = 0.0f;
+    const auto next = [&] {
+        const float x = fm.process();
+        maxStep = std::max(maxStep, std::fabs(x - prev));
+        const bool rising = prev < 0.0f && x >= 0.0f;
+        prev = x;
+        return rising;
+    };
+    for (int i = 0; i < 22050; ++i)
+    {
+        fm.setFrequency(220.0f + 660.0f * static_cast<float>(i) / 22049.0f);
+        next();
+    }
+    int crossings = 0;
+    for (int i = 0; i < 44100; ++i) crossings += next();
+    CHECK(maxStep <= 0.85f * 0.12538f + 1e-5f);
+    CHECK(std::abs(crossings - 880) <= 1); // 1 s of 880 Hz, cut anywhere
+}
+
+TEST_CASE("FMSynth: setFrequency during a retrigger fade is the new note's", "[fmsynth]")
+{
+    // Set every sample, as a glide does, it must not bend the old note while
+    // it fades, nor be lost on the new one: the output is that of a noteOn
+    // with that pitch.
+    ideath::FMSynth fm = sineVoice();
+    ideath::FMSynth direct = fm;
+    for (auto* v : { &fm, &direct })
+    {
+        v->noteOn(220.0f);
+        for (int i = 0; i < 2000; ++i) v->process();
+    }
+    direct.noteOn(330.0f);
+    fm.noteOn(440.0f);
+    for (int i = 0; i < 2000; ++i)
+    {
+        fm.setFrequency(330.0f);
+        REQUIRE(fm.process() == direct.process());
+    }
+}

@@ -36,12 +36,13 @@ std::pair<float, float> TrackManager::process()
     float sumL = 0.0f, sumR = 0.0f;
     for (int i = 0; i < kMaxTracks; ++i)
     {
-        if (mix_[i].muted.load(std::memory_order_relaxed))
-            continue;
-        if (anySolo && !mix_[i].solo.load(std::memory_order_relaxed))
+        // A silenced track runs on, so its sequence stays in step.
+        auto [l, r] = engines_[i].process();
+        const bool heard = anySolo ? mix_[i].solo.load(std::memory_order_relaxed)
+                                   : !mix_[i].muted.load(std::memory_order_relaxed);
+        if (!heard)
             continue;
 
-        auto [l, r] = engines_[i].process();
         const float vol = mix_[i].volume.load(std::memory_order_relaxed);
         sumL += l * vol;
         sumR += r * vol;
