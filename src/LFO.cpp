@@ -58,18 +58,18 @@ inline float waveMorph(float curve, float phase)
 // unused — Shape=0 means "second oscillator silent" — but the table starts
 // at a useful ratio for any positive Shape value.  Ratios > 1 so the second
 // osc is faster than the carrier, which gives clearer beating.
-constexpr float kShapeRatios[] = {
-    5.0f / 4.0f,   // 5:4
-    4.0f / 3.0f,   // 4:3
-    3.0f / 2.0f,   // 3:2  (== 2:3)
-    5.0f / 3.0f,   // 5:3
-    2.0f / 1.0f,   // 2:1  (== 1:2)
-    5.0f / 2.0f,   // 5:2
-    3.0f / 1.0f,   // 3:1  (== 1:3)
+constexpr double kShapeRatios[] = {
+    5.0 / 4.0,   // 5:4
+    4.0 / 3.0,   // 4:3
+    3.0 / 2.0,   // 3:2  (== 2:3)
+    5.0 / 3.0,   // 5:3
+    2.0 / 1.0,   // 2:1  (== 1:2)
+    5.0 / 2.0,   // 5:2
+    3.0 / 1.0,   // 3:1  (== 1:3)
 };
 constexpr int kNumShapeRatios = sizeof(kShapeRatios) / sizeof(kShapeRatios[0]);
 
-inline float pickShapeRatio(float shape)
+inline double pickShapeRatio(float shape)
 {
     shape = std::clamp(shape, 0.0f, 1.0f);
     int idx = static_cast<int>(shape * static_cast<float>(kNumShapeRatios));
@@ -82,18 +82,19 @@ inline float pickShapeRatio(float shape)
 void LFO::prepare(float sampleRate)
 {
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
-    phaseInc_ = rateHz_ / sampleRate_;
+    phaseInc_ = static_cast<double>(rateHz_) / sampleRate_;
     reset();
 }
 
 void LFO::reset()
 {
-    phase_ = 0.0f;
-    phase2_ = 0.0f;
+    phase_ = 0.0;
+    phase2_ = 0.0;
     finished_ = false;
     holdValue_ = 0.0f;
     quantizeHold_ = 0.0f;
-    prevPhase_ = 0.0f;
+    prevPhase_ = 0.0;
+    atStart_ = true;
     noiseState_ = 0x12345678u; // restore S&H RNG seed for deterministic replay
 }
 
@@ -104,7 +105,7 @@ void LFO::setRate(float rateHz)
     // non-finite rate is ignored: an inf increment makes the phase NaN.
     if (!std::isfinite(rateHz)) return;
     rateHz_ = std::max(0.0f, rateHz);
-    phaseInc_ = rateHz_ / sampleRate_;
+    phaseInc_ = static_cast<double>(rateHz_) / sampleRate_;
 }
 
 void LFO::setWaveform(Waveform wf)
@@ -145,9 +146,10 @@ void LFO::setQuantize(float quantize)
 void LFO::trigger()
 {
     finished_ = false;
-    phase_ = 0.0f;
-    phase2_ = 0.0f;
-    prevPhase_ = 0.0f;
+    phase_ = 0.0;
+    phase2_ = 0.0;
+    prevPhase_ = 0.0;
+    atStart_ = true;
 }
 
 float LFO::process()
@@ -161,9 +163,9 @@ float LFO::process()
     // Check for one-shot completion.  The phase stays at 1 rather than
     // wrapping, so the held value is the end of the cycle (a saw holds +1,
     // a square −1), not its start.
-    if (oneShot_ && phase_ >= 1.0f)
+    if (oneShot_ && phase_ >= 1.0)
     {
-        phase_ = 1.0f;
+        phase_ = 1.0;
         finished_ = true;
     }
     else
@@ -174,7 +176,7 @@ float LFO::process()
     // Advance second oscillator phase (used by Shape > 0).  Doing this
     // unconditionally keeps state coherent if Shape is modulated.
     {
-        const float ratio = pickShapeRatio(shape_);
+        const double ratio = pickShapeRatio(shape_);
         phase2_ += phaseInc_ * ratio;
         phase2_ -= std::floor(phase2_);
     }
@@ -189,26 +191,27 @@ float LFO::process()
     // This keeps every existing caller bit-equivalent while letting the new
     // continuous Curve parameter take over when callers drive it.
     float carrier = 0.0f;
+    const float phase = static_cast<float>(phase_);
 
     if (curve_ > 0.0f)
     {
-        carrier = waveMorph(curve_, phase_);
+        carrier = waveMorph(curve_, phase);
     }
     else
     {
         switch (waveform_)
         {
             case Waveform::Sine:
-                carrier = waveSine(phase_);
+                carrier = waveSine(phase);
                 break;
             case Waveform::Triangle:
-                carrier = waveTriangle(phase_);
+                carrier = waveTriangle(phase);
                 break;
             case Waveform::Square:
-                carrier = waveSquare(phase_);
+                carrier = waveSquare(phase);
                 break;
             case Waveform::Saw:
-                carrier = waveSaw(phase_);
+                carrier = waveSaw(phase);
                 break;
             case Waveform::SampleAndHold:
                 if (phase_ < prevPhase_)
@@ -226,8 +229,9 @@ float LFO::process()
     // independent and can constructively add).
     if (shape_ > 0.0f)
     {
-        const float second = (curve_ > 0.0f) ? waveMorph(curve_, phase2_)
-                                              : waveSine(phase2_);
+        const float phase2 = static_cast<float>(phase2_);
+        const float second = (curve_ > 0.0f) ? waveMorph(curve_, phase2)
+                                              : waveSine(phase2);
         const float mix = shape_ * 0.5f;
         carrier = (1.0f - mix) * carrier + mix * second;
     }
@@ -241,10 +245,13 @@ float LFO::process()
     float out = carrier;
     if (quantize_ > 0.0f)
     {
-        if (phase_ < prevPhase_ || prevPhase_ == 0.0f)
+        if (phase_ < prevPhase_ || atStart_)
             quantizeHold_ = carrier;
         out = (1.0f - quantize_) * carrier + quantize_ * quantizeHold_;
     }
+
+    if (phase_ > 0.0)
+        atStart_ = false;
 
     if (finished_)
         holdValue_ = out;

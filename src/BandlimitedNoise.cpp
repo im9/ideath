@@ -10,7 +10,7 @@ using detail::kAntiDenormal;
 using detail::kTwoPi;
 
 BandlimitedNoise::BandlimitedNoise(uint32_t seed)
-    : state_(seed)
+    : state_(detail::noiseStartState(seed))
 {
     recalcCoef();
 }
@@ -24,7 +24,7 @@ void BandlimitedNoise::prepare(float sampleRate)
 
 void BandlimitedNoise::reset(uint32_t seed)
 {
-    state_ = seed;
+    state_ = detail::noiseStartState(seed);
     lpState_ = 0.0f;
 }
 

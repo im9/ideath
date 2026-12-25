@@ -560,3 +560,10 @@ than comparing cross-host.
   (−54 %, one `pow` per voice skipped).  The other two rows move less than
   their spread between runs (9.87 → 10.15 µs and 19.71 → 19.91 µs) and keep
   their values.
+- `AdsrEnvelope` keeping its last output and `LFO` with a double phase,
+  2026-12-25, same Apple M2 Max host (load average 4–6), main and branch
+  alternately, 100 samples per case, means in ns/sample: AdsrEnvelope
+  4.58 → 4.54 and FMSynth 37.4 → 39.4 (+5 %, spread between runs 11 %) over
+  five runs each; over two runs LFO 5.80 → 5.81, DXFMSynth algo 1
+  104.5 → 105.8 and algo 32 56.9 → 57.9, MatrixFM / MatrixFM6 rows within
+  5 %.  The rows keep their values.

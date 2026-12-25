@@ -23,9 +23,9 @@ static constexpr float kSampleRate = 44100.0f;
 //
 // Retrigger fade coefficient is hard-coded in prepare():
 //     retriggerSamples = 0.001 * sampleRate = 44.1 @ 44.1 kHz
-//     retriggerCoef = exp(-6.9078 / 44.1) ≈ 0.8549
+//     retriggerCoef = exp(-6.9078 / 44.1) ≈ 0.8550
 // Retrigger exit threshold is 0.001 (AdsrEnvelope::process). From starting
-// level L the fade completes in ceil(ln(0.001/L) / ln(0.8549)) samples.
+// level L the fade completes in ceil(ln(0.001/L) / ln(0.8550)) samples.
 
 // ---- DecayEnvelope ----
 
@@ -240,7 +240,7 @@ TEST_CASE("ADSR: retrigger during release fades before attack", "[env][adsr]")
     REQUIRE_THAT(levelBeforeRetrigger, WithinAbs(0.365f, 0.01f));
 
     // Retrigger fade from 0.365 down to the 0.001 exit threshold:
-    //   N = ln(0.001 / 0.365) / ln(0.8549) ≈ 38 samples.
+    //   N = ln(0.001 / 0.365) / ln(0.8550) ≈ 38 samples.
     env.noteOn();
     REQUIRE(env.getStage() == ideath::AdsrEnvelope::Stage::Retrigger);
 
@@ -561,7 +561,7 @@ TEST_CASE("ADSR: retrigger during curved release stays continuous", "[env][adsr]
     // Per-sample delta at curve=+1, release=0.2s, after 800 release samples:
     //   level_before = 0.6 × 0.99922^800 ≈ 0.3207
     //   out_before   = 0.6 × (0.3207/0.6)^2 ≈ 0.1714
-    //   level_after  = 0.3207 × 0.8549 (retriggerCoef) ≈ 0.2742
+    //   level_after  = 0.3207 × 0.8550 (retriggerCoef) ≈ 0.2742
     //   out_after    = 0.6 × (0.2742/0.6)^2 ≈ 0.1253
     //   delta ≈ 0.046
     // For |curve| < 1 the exponent is closer to 1 and delta is smaller.
@@ -617,12 +617,12 @@ TEST_CASE("ADSR: retrigger output is continuous (no jumps)", "[env][adsr]")
 
     // At the retrigger boundary (no curve, so curveExponent=1, shaper is
     // short-circuited), the first retrigger sample multiplies level_ by
-    // retriggerCoef ≈ 0.8549. The largest per-sample delta over the
+    // retriggerCoef ≈ 0.8550. The largest per-sample delta over the
     // 500-sample window is this first step. Derivation:
     //   Decay has not finished at 4410 samples (decay=100ms ≈ 5674 samples
     //   to converge to sustain), so level at noteOff is slightly above 0.3.
     //   After 100 release samples (coef ≈ 0.99687) level ≈ 0.220.
-    //   First retrigger delta ≈ 0.220 × (1 − 0.8549) ≈ 0.032.
+    //   First retrigger delta ≈ 0.220 × (1 − 0.8550) ≈ 0.032.
     // Threshold 0.04 is the derived peak + 25% float headroom. A true
     // step discontinuity (the bug this test guards) would exceed 0.1.
     float prev = env.process();
@@ -925,7 +925,8 @@ namespace {
 
 /// The plain ADSR as it was before the loop option, transcribed (state
 /// machine, retrigger fade, curve shaping) so "loop off" is checked against
-/// the old arithmetic rather than against the new code.
+/// the old arithmetic rather than against the new code.  One change since:
+/// at curve < 0 a fade ends on its output, not on the level behind it.
 struct PlainAdsr
 {
     enum class Stage { Idle, Retrigger, Attack, Decay, Sustain, Release };
@@ -969,7 +970,7 @@ struct PlainAdsr
         {
             case Stage::Retrigger:
                 level *= retriggerCoef;
-                if (level < 0.001f) { level = 0.0f; stage = Stage::Attack; }
+                if ((curve < 0.0f ? bentFall() : level) < 0.001f) { level = 0.0f; stage = Stage::Attack; }
                 break;
             case Stage::Attack:
                 level += attackRate;
@@ -984,7 +985,7 @@ struct PlainAdsr
             }
             case Stage::Sustain: level = sustain; break;
             case Stage::Release:
-                if (level < 1e-5f) { level = 0.0f; stage = Stage::Idle; }
+                if ((curve < 0.0f ? bentFall() : level) < 1e-5f) { level = 0.0f; stage = Stage::Idle; }
                 else level *= releaseCoef;
                 break;
             case Stage::Idle: level = 0.0f; break;
@@ -992,9 +993,10 @@ struct PlainAdsr
         if (curve == 0.0f) return level;
         if (stage == Stage::Attack) return std::pow(level, exponent);
         if ((stage == Stage::Release || stage == Stage::Retrigger) && releaseStart > 0.0f)
-            return releaseStart * std::pow(level / releaseStart, exponent);
+            return bentFall();
         return level;
     }
+    float bentFall() const { return releaseStart * std::pow(level / releaseStart, exponent); }
 };
 
 } // namespace
@@ -1108,4 +1110,191 @@ TEST_CASE("AdsrEnvelope: defaults are unchanged by prepare", "[env]")
     b.noteOn();
     for (int i = 0; i < 4800; ++i)
         REQUIRE(sameBits(a.process(), b.process()));
+}
+
+// ---------------------------------------------------------------------------
+// Curved segments left before they end
+// ---------------------------------------------------------------------------
+
+namespace {
+
+ideath::AdsrEnvelope curvedEnvelope(float curve)
+{
+    ideath::AdsrEnvelope env;
+    env.prepare(kSampleRate);
+    env.setAttack(0.1f);
+    env.setDecay(0.05f);
+    env.setSustain(0.6f);
+    env.setRelease(0.1f);
+    env.setCurve(curve);
+    return env;
+}
+
+// A segment that starts from the output `v` falls by coef^exponent a sample,
+// exponent = 2^curve, coef = exp(−6.9078 / samples) (see the top of the file).
+float firstFallingSample(float v, float curve, float samples)
+{
+    return v * std::exp(-6.9078f / samples * std::pow(2.0f, curve));
+}
+
+// The level, the ratio to the start level, its pow() and the product round
+// once each, and so do exp() and pow() here: about 8 × 2^-24 on values ≤ 1.
+constexpr float kFallTol = 8.0f * 5.97e-8f;
+
+constexpr float kCurves[] = { -1.0f, -0.5f, 0.0f, 0.5f, 1.0f };
+
+} // namespace
+
+TEST_CASE("ADSR: a note-off or note-on during a curved attack does not jump", "[env][adsr][curve]")
+{
+    // The attack puts out pow(level, exponent); the release (4410 samples)
+    // and the retrigger fade (44.1 samples) must start from that output, not
+    // from the linear level behind it (0.25 apart at curve ±1).
+    for (float curve : kCurves)
+        for (int samples : { 100, 1100, 2200, 4000 })
+            for (bool off : { true, false })
+            {
+                auto env = curvedEnvelope(curve);
+                env.noteOn();
+                float before = 0.0f;
+                for (int i = 0; i < samples; ++i) before = env.process();
+                REQUIRE(env.getStage() == ideath::AdsrEnvelope::Stage::Attack);
+                if (off) env.noteOff(); else env.noteOn();
+                const float after = env.process();
+                INFO("curve " << curve << ", sample " << samples << ", off " << off);
+                if (!off && before <= 0.001f)
+                {
+                    // Already under the fade's floor (curve 1 at sample 100):
+                    // the attack starts over from 0, a step of at most 0.001.
+                    CHECK(std::fabs(after - before) <= 0.001f);
+                    continue;
+                }
+                CHECK_THAT(after, WithinAbs(
+                    firstFallingSample(before, curve, off ? 4410.0f : 44.1f), kFallTol));
+            }
+}
+
+TEST_CASE("ADSR: a note-off during a curved looped attack does not jump", "[env][adsr][curve][loop]")
+{
+    for (float curve : kCurves)
+    {
+        auto env = curvedEnvelope(curve);
+        env.setLoop(true);
+        env.noteOn();
+        // First cycle: 4410 attack + 2205 decay samples; 800 more are about
+        // half way up the second attack, (1 − 0.6)·4410 = 1764 samples long.
+        float before = 0.0f;
+        for (int i = 0; i < 4410 + 2205 + 800; ++i) before = env.process();
+        REQUIRE(env.getStage() == ideath::AdsrEnvelope::Stage::Attack);
+        env.noteOff();
+        INFO("curve " << curve);
+        CHECK_THAT(env.process(), WithinAbs(firstFallingSample(before, curve, 4410.0f), kFallTol));
+    }
+}
+
+TEST_CASE("ADSR: a note-off during a curved retrigger fade does not jump", "[env][adsr][curve]")
+{
+    for (float curve : kCurves)
+    {
+        auto env = curvedEnvelope(curve);
+        env.noteOn();
+        for (int i = 0; i < 8820; ++i) env.process();
+        env.noteOn();
+        float before = 0.0f;
+        for (int i = 0; i < 10; ++i) before = env.process();
+        REQUIRE(env.getStage() == ideath::AdsrEnvelope::Stage::Retrigger);
+        env.noteOff();
+        INFO("curve " << curve);
+        CHECK_THAT(env.process(), WithinAbs(firstFallingSample(before, curve, 4410.0f), kFallTol));
+    }
+}
+
+TEST_CASE("ADSR: a repeated note-off or note-on leaves the fade in progress alone", "[env][adsr][curve]")
+{
+    // The second event asks for what is already happening, so the output is
+    // the one without it, bit for bit.
+    for (float curve : kCurves)
+        for (bool off : { true, false })
+        {
+            auto once = curvedEnvelope(curve), twice = curvedEnvelope(curve);
+            const auto event = [off](ideath::AdsrEnvelope& e) { if (off) e.noteOff(); else e.noteOn(); };
+            for (auto* e : { &once, &twice })
+            {
+                e->noteOn();
+                for (int i = 0; i < 8820; ++i) e->process();
+                event(*e);
+                for (int i = 0; i < 10; ++i) e->process();
+            }
+            event(twice);
+            INFO("curve " << curve << ", off " << off);
+            bool same = true;
+            for (int i = 0; i < 20000; ++i)
+                same = same && once.process() == twice.process();
+            CHECK(same);
+        }
+}
+
+TEST_CASE("ADSR: curved fades run down to their thresholds", "[env][adsr][curve]")
+{
+    // The output, not only the level behind it, has to be below 1e-5 when a
+    // release ends and below 0.001 when a retrigger fade does: at curve −1
+    // the output is ≈ the square root of the level, which leaves steps of
+    // 0.6^½·(1e-5)^½ = 0.0024 and 0.6^½·0.001^½ = 0.024 to 0.
+    for (float curve : kCurves)
+    {
+        auto env = curvedEnvelope(curve);
+        env.noteOn();
+        for (int i = 0; i < 8820; ++i) env.process();
+
+        // The fade's last sample above 0 is at most one step of its fall
+        // above the threshold.
+        env.noteOn();
+        float last = 1.0f, x = 1.0f;
+        while ((x = env.process()) > 0.0f && env.getStage() == ideath::AdsrEnvelope::Stage::Retrigger) last = x;
+        INFO("curve " << curve);
+        CHECK(last <= 0.001f * std::exp(6.9078f / 44.1f * std::pow(2.0f, curve)) + kFallTol);
+
+        for (int i = 0; i < 8820; ++i) env.process();
+        env.noteOff();
+        last = 1.0f;
+        // −100 dB at half the exponent: 2 · (5/3) · 4410 = 14700 samples.
+        for (int i = 0; i < 15000 && (x = env.process()) > 0.0f; ++i) last = x;
+        CHECK(x == 0.0f);
+        CHECK(last < 1e-5f);
+        CHECK_FALSE(env.isActive());
+    }
+}
+
+TEST_CASE("ADSR: a note-on at the end of a curved release does not jump", "[env][adsr][curve]")
+{
+    // Every point of the last stretch of a release, from both sides of the
+    // 0.001 where a note-on stops fading: from there the attack goes on from
+    // the output.  Largest steps: the fade's first sample from ≤ 0.002
+    // (0.002·(1 − 0.8550^2) = 5.4e-4), its end (≤ 0.001/0.8550^2 = 0.00137
+    // to 0), and an attack of 1 s from an output v at curve −1:
+    // √(v² + 1/44100) − v ≤ 0.0048 at v = 0.
+    for (float curve : kCurves)
+        for (int extra = 0; extra < 3000; extra += 50)
+        {
+            auto env = curvedEnvelope(curve);
+            env.setSustain(0.01f);
+            env.setAttack(0.01f);
+            env.noteOn();
+            for (int i = 0; i < 8820; ++i) env.process();
+            env.noteOff();
+            float prev = 1.0f;
+            while (prev > 0.002f) prev = env.process();
+            for (int i = 0; i < extra; ++i) prev = env.process();
+            env.setAttack(1.0f);
+            env.noteOn();
+            float maxStep = 0.0f;
+            for (int i = 0; i < 200; ++i)
+            {
+                const float x = env.process();
+                maxStep = std::max(maxStep, std::fabs(x - prev));
+                prev = x;
+            }
+            INFO("curve " << curve << ", extra " << extra);
+            CHECK(maxStep <= 0.0048f);
+        }
 }
