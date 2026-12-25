@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/DXFMSynth.h>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -608,4 +610,95 @@ TEST_CASE("DXFMSynth: per-op setters tolerate out-of-range op index", "[sixop]")
         float s = fm.process();
         REQUIRE(std::isfinite(s));
     }
+}
+
+TEST_CASE("DXFMSynth: noteOn on a sounding voice does not click", "[sixop]")
+{
+    // Six sine carriers in phase at 220 Hz (algorithm 32), retriggered at
+    // every point of the cycle (44100/220 = 200.5 samples), at any velocity.
+    // The largest step is 0.85 × (sine slope 2π·220/44100 = 0.0313 +
+    // steepest slope of a half-cosine fade over 1 ms = 44 samples, π/88 =
+    // 0.0357); the new note's attack, 1/220.5, is slower.
+    constexpr float kMaxStep = 0.85f * (0.0313f + 0.0357f) + 1e-6f;
+    const float before = GENERATE(1.0f, 0.1f);
+    const float after = GENERATE(1.0f, 0.1f);
+    for (int offset = 0; offset < 201; offset += 10)
+    {
+        ideath::DXFMSynth fm;
+        fm.prepare(44100.0f);
+        fm.setAlgorithm(31);
+        for (int op = 0; op < 6; ++op)
+        {
+            fm.setLevel(op, 1.0f);
+            fm.setAttack(op, 0.005f);
+            fm.setSustain(op, 1.0f);
+        }
+        fm.noteOn(220.0f, before);
+        float prev = 0.0f;
+        for (int i = 0; i < 2000 + offset; ++i)
+            prev = fm.process();
+        fm.noteOn(220.0f, after);
+        float maxStep = 0.0f;
+        for (int i = 0; i < 1000; ++i)
+        {
+            const float x = fm.process();
+            maxStep = std::max(maxStep, std::fabs(x - prev));
+            prev = x;
+        }
+        INFO("offset " << offset << ", velocity " << before << " to " << after);
+        CHECK(maxStep <= kMaxStep);
+    }
+}
+
+TEST_CASE("DXFMSynth: a retriggered note keeps its gate and envelope", "[sixop]")
+{
+    // At 0 Hz the phase stands still where a first note at another pitch left
+    // it, so the output is a constant × the envelope × the velocity and two
+    // notes compare bit for bit although phases are not reset: after
+    // the 44-sample fade the retriggered note runs through its envelope like
+    // the first.  A noteOff during the fade keeps its distance to the
+    // noteOn, a later one acts at once.
+    const int gate = GENERATE(0, 10, 43, 500);
+    ideath::DXFMSynth fresh;
+    ideath::DXFMSynth used;
+    for (auto* fm : { &fresh, &used })
+    {
+        fm->prepare(44100.0f);
+        fm->setAlgorithm(31);
+        fm->setLevel(5, 1.0f);
+        for (int op = 0; op < 6; ++op)
+        {
+            fm->setAttack(op, 0.005f);
+            fm->setSustain(op, 1.0f);
+            fm->setRelease(op, 0.01f);
+        }
+        // 110.25 Hz = 1/400 cycle a sample: 835 samples end 0.09 of a cycle
+        // past a zero crossing.
+        fm->noteOn(110.25f);
+        for (int i = 0; i < 100; ++i) fm->process();
+        fm->noteOff();
+        for (int i = 0; i < 4400; ++i) fm->process(); // idle after 735 samples
+        REQUIRE_FALSE(fm->isActive());
+    }
+    used.noteOn(0.0f, 0.4f);
+    for (int i = 0; i < 1234; ++i) used.process();
+    used.noteOn(0.0f, 0.8f);
+    std::vector<float> retriggered;
+    for (int i = 0; i < 3044; ++i)
+    {
+        if (i == (gate < 44 ? gate : gate + 44)) used.noteOff();
+        retriggered.push_back(used.process());
+    }
+    fresh.noteOn(0.0f, 0.8f);
+    INFO("gate " << gate);
+    float peak = 0.0f;
+    for (int i = 0; i < 3000; ++i)
+    {
+        if (i == gate) fresh.noteOff();
+        const float x = fresh.process();
+        peak = std::max(peak, std::fabs(x));
+        REQUIRE(x == retriggered[static_cast<size_t>(i) + 44]);
+    }
+    if (gate == 500) CHECK(peak > 0.0f); // something was compared
+    CHECK_FALSE(used.isActive());
 }

@@ -115,6 +115,10 @@ Each stage can be independently enabled/disabled. LFO and Portamento act as modu
 | `ping <fund> [tone] [damping] [brightness]` | West Coast Low-Pass Gate (Buchla 292-style) + saw/square morph carrier. `tone` 0-1 morphs square↔saw; `damping` 0-1 maps the LPG fall time exponentially from 80 ms (snappy) to 600 ms (sustained); `brightness` 0-1 maps the peak cutoff exponentially from 50 Hz (always dark) to 6 kHz (fully open). Re-pings on every `note` / sequencer step. e.g. `ping 220 1 0.2 0.8` then `note A3`. |
 
 FM operator format is `ratio:level` (e.g., `fm 0 1:1 2:0.5 3:0.3 4:0.2`).
+`fm` and `dxfm` have no operator envelopes of their own. Without `env` a note is gated:
+5 ms attack, full level, 0.2 s release (a sequencer step fades over 5 ms instead). With
+`env` it follows that envelope alone. A changed `fm` patch is taken at the next note or
+step, a `dxfm` one at once.
 Algorithms 0-7 define how the 4 operators modulate each other (YM2612-style).
 
 Matrix FM kick, e.g.: `mfm 55 1 2`, `mfmod 2 1 0.4`, `mfenv 1 0 0.4 0 0.2`,
