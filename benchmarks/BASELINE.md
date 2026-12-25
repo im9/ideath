@@ -79,7 +79,7 @@ than comparing cross-host.
 | BitCrusher::process ⁸              |           2.066 µs |        4.03 |
 | DelayLine::process                 |           2.091 µs |        4.08 |
 | TapeDelay::process ¹               |                  — |  17.5–18.2 |
-| TapeDelay::processStereo (ping-pong, diffusion) ² ¹⁰ | 26.609 µs | 51.97 |
+| TapeDelay::processStereo (ping-pong, diffusion) ² ¹⁰ ¹³ | 31.818 µs | 62.14 |
 | FeedbackBuffer::process            |           5.273 µs |       10.30 |
 | KarplusStrong::process             |           2.841 µs |        5.55 |
 | KarplusStrong::process (tone 0)    |           4.04 µs  |        7.89 |
@@ -532,3 +532,18 @@ than comparing cross-host.
   same settings, medians: SpringReverb 24.46 / 23.82 / 23.81 µs vs HallReverb
   26.63 / 26.55 / 32.17 µs per 512-sample block → 46.5 vs 52.0 ns/sample
   (−11 %).  Not measured on an A15.
+- ¹³ `TapeDelay` diffused-read fix 2026-12-25 (a second fade for the Offset
+  mode's right channel, and every diffused read bounded by what has been
+  written; both only run while diffusion does), same Apple M2 Max host, under
+  other load (load average ≈ 11).  This bench built with the old and the new
+  source, run alternately five times each, 100 samples per case, medians:
+  ping-pong with diffusion 29.45 → 31.82 µs, 57.5 → 62.1 ns/sample (+8 %).
+  The old source read 51.97 in the table's earlier run, so of the row's
+  51.97 → 62.14 only the +8 % belongs to this change.
+  - Rows without a bench case, from a separate harness at the ping-pong
+    row's settings (48 kHz, 512-sample blocks, delay 0.3 s, fb 0.7, wow 3 ms,
+    flutter 0.8 ms, LP 6 kHz, HP 80 Hz, diffusion 0.6; precomputed input),
+    seven alternating runs, medians in ns/sample: Offset 20 ms with diffusion
+    33.4 → 36.7 (+10 %), ping-pong with diffusion 40.5 → 44.6 (+10 %), Offset
+    without diffusion 23.7 → 23.6.  `TapeDelay::process` without diffusion is
+    unchanged in the bench (10.80 → 10.81 µs).

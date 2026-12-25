@@ -2,7 +2,9 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/Biquad.h>
 #include <ideath/TapeDelay.h>
+#include <algorithm>
 #include <cmath>
+#include <utility>
 #include <vector>
 
 using Catch::Matchers::WithinAbs;
@@ -628,6 +630,270 @@ TEST_CASE("TapeDelay: switching diffusion on and off mid-stream is seamless", "[
     INFO("largest step " << maxStep << ", lowest 10 ms RMS " << minRms << " vs steady " << steady);
     REQUIRE(maxStep <= 2.0f * 0.0171f);
     REQUIRE(minRms >= 0.5 * steady);
+}
+
+// A steady 220 Hz sine (0.3) through the Offset mode, 0.3 s delay, no
+// feedback: largest sample-to-sample step before the first event (`steady`,
+// from 0.5 s on) and after it, and the lowest 10 ms RMS after it relative to
+// the RMS before.  `event` runs before every sample from 1.5 s on with the
+// time since then.  leftIsMono compares the left channel with process() of an
+// instance whose offset stays 0.
+struct OffsetRun
+{
+    float steady = 0.0f, left = 0.0f, right = 0.0f;
+    double leftRms = 1e9, rightRms = 1e9;
+    bool leftIsMono = true;
+};
+
+template <typename Event>
+static OffsetRun offsetRun(float sr, float offsetSec, Event&& event)
+{
+    ideath::TapeDelay d, mono;
+    for (ideath::TapeDelay* t : { &d, &mono })
+    {
+        t->prepare(sr, 1.0f);
+        t->setMix(1.0f);
+        t->setFeedback(0.0f);
+        t->setDelay(0.3f);
+        t->setSaturation(false);
+    }
+    d.setStereoOffset(offsetSec);
+    OffsetRun s;
+    float prevL = 0.0f, prevR = 0.0f;
+    double steadyE = 0.0, winL = 0.0, winR = 0.0;
+    const int start = static_cast<int>(1.5f * sr), second = static_cast<int>(sr);
+    const int win = static_cast<int>(0.01f * sr);
+    for (int i = 0; i < start + second; ++i)
+    {
+        if (i >= start)
+        {
+            const float t = static_cast<float>(i - start) / sr;
+            event(d, t);
+            event(mono, t);
+            mono.setStereoOffset(0.0f);
+        }
+        const float x = 0.3f * static_cast<float>(std::sin(6.283185307179586 * std::fmod(220.0 * i / sr, 1.0)));
+        auto [l, r] = d.processStereo(x);
+        s.leftIsMono = s.leftIsMono && l == mono.process(x);
+        const float stepL = std::fabs(l - prevL), stepR = std::fabs(r - prevR);
+        prevL = l;
+        prevR = r;
+        if (i >= start)
+        {
+            s.left = std::max(s.left, stepL);
+            s.right = std::max(s.right, stepR);
+            winL += static_cast<double>(l) * l;
+            winR += static_cast<double>(r) * r;
+            if ((i - start) % win == win - 1)
+            {
+                s.leftRms = std::min(s.leftRms, winL);
+                s.rightRms = std::min(s.rightRms, winR);
+                winL = winR = 0.0;
+            }
+        }
+        else if (i >= start - second)
+        {
+            s.steady = std::max(s.steady, std::max(stepL, stepR));
+            steadyE += static_cast<double>(l) * l;
+        }
+    }
+    const double steadyRms = std::sqrt(steadyE / second);
+    s.leftRms = std::sqrt(s.leftRms / win) / steadyRms;
+    s.rightRms = std::sqrt(s.rightRms / win) / steadyRms;
+    return s;
+}
+
+// The straight and the diffused read of a sine of amplitude A differ by at
+// most 2A, blended over kDiffuseFadeSec = 5 ms: the fade adds at most
+// 2A / (0.005·sr) to a step of A·2π·220 / sr, a factor of 1.29 at any rate.
+// 2 leaves room for the glide of the diffusion amount; reading a part of the
+// diffused copy that was not written yet steps by up to A, a factor of 35 at
+// 48 kHz.
+static constexpr float kMaxFadeStep = 2.0f;
+
+// Steps alone miss a read that waits at the edge of the copy: it is smooth,
+// and silent.  The allpasses are lossless and a 5 ms fade fills at most half
+// of a 10 ms window: against a silent or opposite-phase read it leaves
+// √(½ + ½·⅓) = 0.82 of the RMS, and 10 ms being 2.2 cycles moves a window by
+// up to 1/(4π·2.2) = 4 %.  Half, as in the on/off test, leaves room for the
+// amount's glide; a read that only waits goes to about 0.
+static constexpr double kMinFadeRms = 0.5;
+
+static void checkSeamless(const OffsetRun& s)
+{
+    INFO("steady " << s.steady << ", left " << s.left << ", right " << s.right
+                   << "; lowest RMS left " << s.leftRms << ", right " << s.rightRms);
+    CHECK(s.left <= kMaxFadeStep * s.steady);
+    CHECK(s.right <= kMaxFadeStep * s.steady);
+    CHECK(s.leftRms >= kMinFadeRms);
+    CHECK(s.rightRms >= kMinFadeRms);
+    // The offset is the right channel's alone.
+    CHECK(s.leftIsMono);
+}
+
+TEST_CASE("TapeDelay: raising diffusion does not click at any stereo offset", "[tapedelay]")
+{
+    for (float offset : { 0.0f, 0.005f, 0.01f, 0.02f, 0.05f })
+    {
+        INFO("offset " << offset << " s");
+        checkSeamless(offsetRun(48000.0f, offset, [](ideath::TapeDelay& d, float t) {
+            d.setDiffusion(std::min(1.0f, t / 0.3f));
+        }));
+    }
+}
+
+TEST_CASE("TapeDelay: raising the offset into a part-filled diffused copy does not click",
+          "[tapedelay]")
+{
+    // Diffusion comes on at once; the diffused copy is read as soon as it
+    // reaches back one delay (≈ 0.29 s later).  From 0.3 s on the offset
+    // rises to 50 ms within 30 ms: the read runs back faster than the copy
+    // fills and reaches its start.  The sweep itself adds little: the read
+    // runs at 1 − 50/30 = −0.67 times the speed, a smaller step than at 1.
+    checkSeamless(offsetRun(48000.0f, 0.0f, [](ideath::TapeDelay& d, float t) {
+        d.setDiffusion(1.0f);
+        d.setStereoOffset(0.05f * std::clamp((t - 0.3f) / 0.03f, 0.0f, 1.0f));
+    }));
+}
+
+TEST_CASE("TapeDelay: raising the delay into a part-filled diffused copy does not click",
+          "[tapedelay]")
+{
+    // The same through the delay time, on both channels: 0.1 s when diffusion
+    // comes on, so the copy is read ≈ 0.09 s later; from 0.12 s on the delay
+    // rises to 0.4 s within 150 ms.  The read runs at 1 − 300/150 = −1 times
+    // the speed, so the sweep's own steps are as large as the steady ones.
+    constexpr float sr = 48000.0f;
+    for (float offset : { 0.0f, 0.02f })
+    {
+        ideath::TapeDelay d;
+        d.prepare(sr, 1.0f);
+        d.setMix(1.0f);
+        d.setFeedback(0.0f);
+        d.setDelay(0.1f);
+        d.setSaturation(false);
+        d.setStereoOffset(offset);
+        const int start = static_cast<int>(sr);
+        float prevL = 0.0f, prevR = 0.0f, steady = 0.0f, largest = 0.0f;
+        for (int i = 0; i < 2 * start; ++i)
+        {
+            const float t = static_cast<float>(i - start) / sr;
+            if (i == start)
+                d.setDiffusion(1.0f);
+            if (i >= start)
+                d.setDelay(0.1f + 0.3f * std::clamp((t - 0.12f) / 0.15f, 0.0f, 1.0f));
+            auto [l, r] = d.processStereo(
+                0.3f * static_cast<float>(std::sin(6.283185307179586 * std::fmod(220.0 * i / sr, 1.0))));
+            const float step = std::max(std::fabs(l - prevL), std::fabs(r - prevR));
+            prevL = l;
+            prevR = r;
+            if (i >= start)
+                largest = std::max(largest, step);
+            else if (i >= start / 2)
+                steady = std::max(steady, step);
+        }
+        INFO("offset " << offset << " s: steady " << steady << ", after " << largest);
+        CHECK(largest <= kMaxFadeStep * steady);
+    }
+}
+
+TEST_CASE("TapeDelay: raising the delay never replays an old diffused stretch", "[tapedelay]")
+{
+    // The diffused copy is not written while diffusion is off, so it still
+    // holds what was played before.  A tone with diffusion on, diffusion off
+    // and 3 s of silence, diffusion on again; once the copy is read again the
+    // delay jumps past the part written since.  Everything the delay should
+    // still hold is gone: with feedback 0.5 at 0.1 s the tone has passed 30
+    // times, 2⁻³⁰ ≈ 1e−9 of it.  1e−6 (−120 dB) is 1000 × that and far below
+    // the tone itself (0.7).
+    constexpr float sr = 48000.0f;
+    using Mode = ideath::TapeDelay::StereoMode;
+    for (Mode mode : { Mode::Offset, Mode::PingPong })
+    {
+        ideath::TapeDelay d;
+        d.prepare(sr, 1.0f);
+        d.setMix(1.0f);
+        d.setFeedback(0.5f);
+        d.setDelay(0.1f);
+        d.setSaturation(false); // its drive would add to the loop gain
+        d.setStereoMode(mode);
+        d.setStereoOffset(0.02f);
+        d.setDiffusion(1.0f);
+        const int second = static_cast<int>(sr);
+        for (int i = 0; i < 2 * second; ++i) // longer than the 1.37 s buffer
+            d.processStereo(0.7f * static_cast<float>(std::sin(6.283185307179586 * std::fmod(220.0 * i / sr, 1.0))));
+        d.setDiffusion(0.0f);
+        for (int i = 0; i < 3 * second; ++i)
+            d.processStereo(0.0f);
+        d.setDiffusion(1.0f);
+        float peakL = 0.0f, peakR = 0.0f;
+        for (int i = 0; i < second; ++i)
+        {
+            if (i == static_cast<int>(0.12f * sr))
+                d.setDelay(0.4f);
+            auto [l, r] = d.processStereo(0.0f);
+            peakL = std::max(peakL, std::fabs(l));
+            peakR = std::max(peakR, std::fabs(r));
+        }
+        INFO((mode == Mode::Offset ? "Offset" : "PingPong") << ": left " << peakL << ", right " << peakR);
+        CHECK(peakL <= 1e-6f);
+        CHECK(peakR <= 1e-6f);
+    }
+}
+
+TEST_CASE("TapeDelay: diffusion switches on without a click at 768 kHz", "[tapedelay]")
+{
+    // The diffuser is 10.4 ms long at any rate, 7968 samples here: its warm-up
+    // on the recent history has to cover at least that, or the copy starts
+    // with silence and then jumps into the signal.
+    checkSeamless(offsetRun(768000.0f, 0.0f, [](ideath::TapeDelay& d, float) {
+        d.setDiffusion(1.0f);
+    }));
+}
+
+TEST_CASE("TapeDelay: diffusion works at the longest delay with an offset or deep wow",
+          "[tapedelay]")
+{
+    // Every read stops at the maximum delay, so the diffused copy never has
+    // to reach further back than that.  With a maximum just under a power of
+    // two the buffer holds only 4 samples more; asking for the full delay +
+    // offset + wow depth would leave the read undiffused for good.
+    const float sr = 48000.0f;
+    const float maxSec = 16380.0f / sr;
+    for (float wow : { 0.0f, 0.015f })
+    {
+        auto render = [&](float diffusion) {
+            ideath::TapeDelay d;
+            d.prepare(sr, maxSec);
+            d.setMix(1.0f);
+            d.setFeedback(0.0f);
+            d.setDelay(maxSec);
+            d.setSaturation(false);
+            d.setStereoOffset(0.05f);
+            d.setWowDepth(wow);
+            for (int i = 0; i < 1000; ++i) // so the diffuser starts mid-stream
+                d.processStereo(0.0f);
+            d.setDiffusion(diffusion);
+            std::pair<float, float> peak { 0.0f, 0.0f };
+            for (int i = 0; i < 60000; ++i)
+            {
+                auto [l, r] = d.processStereo(i == 40000 ? 1.0f : 0.0f);
+                peak.first = std::max(peak.first, std::fabs(l));
+                peak.second = std::max(peak.second, std::fabs(r));
+            }
+            return peak;
+        };
+        const auto dry = render(0.0f), wet = render(1.0f);
+        // Four stages at g = 0.7 leave g⁴ = 0.24 of a click in its largest
+        // single arrival, the one straight through; undiffused it is 1.
+        // Half is well between the two.
+        INFO("wow " << wow << " s, click peak left: dry " << dry.first << ", diffused " << wet.first
+                    << "; right: dry " << dry.second << ", diffused " << wet.second);
+        REQUIRE(dry.first > 0.0f);
+        REQUIRE(dry.second > 0.0f);
+        CHECK(wet.first <= 0.5f * dry.first);
+        CHECK(wet.second <= 0.5f * dry.second);
+    }
 }
 
 TEST_CASE("TapeDelay: wow/flutter reads add no high-band artefacts", "[tapedelay]")
