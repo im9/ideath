@@ -11,6 +11,7 @@ using detail::kTwoPi;
 void Wavetable::prepare(float sampleRate)
 {
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    updateIncrement();
     reset();
 }
 
@@ -22,8 +23,13 @@ void Wavetable::reset()
 void Wavetable::setFrequency(float freqHz)
 {
     if (std::isnan(freqHz)) return;
-    freqHz = std::clamp(freqHz, 0.0f, sampleRate_ * 0.5f);
-    phaseInc_ = freqHz / sampleRate_;
+    freqHz_ = freqHz;
+    updateIncrement();
+}
+
+void Wavetable::updateIncrement()
+{
+    phaseInc_ = std::clamp(freqHz_, 0.0f, sampleRate_ * 0.5f) / sampleRate_;
 }
 
 void Wavetable::setInterpolation(Interpolation mode)

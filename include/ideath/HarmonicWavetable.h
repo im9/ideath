@@ -29,7 +29,8 @@ public:
     /// Set morph position: 0.0 = table 0 (fundamental), 1.0 = table 127 (full harmonics).
     void setMorphPosition(float pos);
 
-    /// Set oscillator frequency in Hz.
+    /// Frequency in Hz, played clamped to [0, 0.45 × the sample rate].  The
+    /// value set is kept across prepare() (NaN is ignored).
     void setFrequency(float freqHz);
 
     /// Generate one sample. Linearly interpolates between adjacent tables
@@ -47,11 +48,13 @@ private:
     float sampleRate_ = 44100.0f;
     float phase_ = 0.0f;
     float phaseInc_ = 0.0f;
+    float freqHz_ = 0.0f; // as set, unclamped: prepare() re-derives the increment
     float morphPos_ = 0.0f;
 
     // Shared 128 tables × 256 samples, stored flat for cache locality.
     const float* tables_ = nullptr;
 
+    void updateIncrement();
     float readTable(int tableIndex, float phase) const;
 };
 

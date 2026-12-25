@@ -23,8 +23,8 @@ void UnisonOscillator::prepare(float sampleRate)
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     for (int i = 0; i < kMaxVoices; ++i)
         voices_[i].prepare(sampleRate_);
-    // The voices keep their increments from the old rate: set their
-    // frequencies again (voices beyond the count get theirs when enabled).
+    // Nyquist moved, so the clamped centre and voice frequencies are derived
+    // again (voices beyond the count get theirs when enabled).
     updateFrequencies();
     reset();
 }
@@ -75,12 +75,11 @@ void UnisonOscillator::setVoiceCount(int count)
 void UnisonOscillator::setFrequency(float freqHz)
 {
     if (std::isnan(freqHz)) return;
-    const float clamped = std::clamp(freqHz, 0.0f, sampleRate_ * 0.5f);
     // Unchanged → the per-voice frequencies are already current, as in
     // setDetune.
-    if (clamped == frequency_)
+    if (freqHz == frequency_)
         return;
-    frequency_ = clamped;
+    frequency_ = freqHz;
     updateFrequencies();
 }
 
@@ -164,10 +163,11 @@ float UnisonOscillator::getVoiceDriftCents(int i) const
 
 void UnisonOscillator::updateFrequencies()
 {
+    const float centre = std::clamp(frequency_, 0.0f, sampleRate_ * 0.5f);
     if (voiceCount_ == 1)
     {
-        baseVoiceFreq_[0] = frequency_;
-        voices_[0].setFrequency(frequency_);
+        baseVoiceFreq_[0] = centre;
+        voices_[0].setFrequency(centre);
         return;
     }
 
@@ -179,7 +179,7 @@ void UnisonOscillator::updateFrequencies()
         float ratio = std::pow(2.0f, offsetCents / 1200.0f);
         // Capped at Nyquist, where the voice clamps anyway: a detune near
         // 2 · kMaxCents would otherwise leave inf here (ratio up to 2^120).
-        baseVoiceFreq_[i] = std::min(frequency_ * ratio, sampleRate_ * 0.5f);
+        baseVoiceFreq_[i] = std::min(centre * ratio, sampleRate_ * 0.5f);
         voices_[i].setFrequency(baseVoiceFreq_[i]);
     }
 }

@@ -19,7 +19,7 @@ Named after a place in Richard Brautigan's *In Watermelon Sugar*.
 | **BandlimitedNoise** | xorshift32 noise + one-pole LP (Bandwidth: white → pink-ish → brown → random walk) |
 | **Saturation** | tanh drive + polynomial soft clip; anti-aliased tanh (ADAA, optional 2×) |
 | **Wavetable** | Chiptune wavetable oscillator (4-bit Game Boy WAV-RAM style, 256-sample max, no band-limiting — keep the lo-fi stairsteps) |
-| **MultiShapeWavetable** | General-purpose multi-shape band-limited wavetable engine. 10 shapes × 9 mipmap levels × 2048-sample tables, continuous morph between shapes, alias-free from ~10 Hz to Nyquist. Stateless `readAt` (any phase, reverse / through-zero PM), optional crossfade between mipmap levels |
+| **MultiShapeWavetable** | General-purpose multi-shape band-limited wavetable engine. 10 shapes × 9 mipmap levels × 2048-sample tables, continuous morph between shapes. Stateless `readAt` (any phase, reverse / through-zero PM), optional crossfade between mipmap levels |
 | **WavetableBank** | Band-limited bank of up to 64 single-cycle frames (from samples of any length 2–2048, or harmonic amplitudes + phases), frame crossfade, stateless `readAt`, 10 octave mipmaps with level crossfade, int16 storage; rebuilt on the audio thread in bounded steps while the old bank plays, then crossfaded |
 | **PolyBlep** | 2-point polyBLEP / polyBLAMP corrector for steps and slope changes between samples (hard-sync resets of `readAt` sources), one sample of latency |
 | **BitCrusher** | Bit depth reduction + sample rate reduction (lo-fi digital); mid-tread quantizer — 2^bits two's-complement levels k/2^(bits−1) in [−1, 1 − 2^−(bits−1)], top level 1 above 25 bits, over-range input clipped to the end levels, silence stays exactly 0, 1 bit gives −1 and 0 |

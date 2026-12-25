@@ -117,6 +117,17 @@ The format is based on Keep a Changelog, adapted for the project's current stage
 - `DelayLine`, `CombFilter`, `AllpassFilter`: `prepare()` at a new sample rate
   keeps the delay time in seconds (10 ms became 4.6 ms from 44.1 to 96 kHz)
 - `DelayLine` header: the feedback range is ±0.999, as the code clamps it
+- `MultiShapeWavetable`: FormantA and FormantO were silent above 2048 Hz (no
+  harmonic near a formant was left in the table); they now go on as the sine
+  they already are at 2048 Hz. With the mipmap crossfade on they faded out
+  from 1024 Hz up (FormantA 5.4 dB louder now at 1500 Hz). Metallic was also
+  silent in the levels above Nyquist at sample rates below 16384 Hz. The
+  documentation no longer claims alias-free output and states the measured
+  limits
+- `Oscillator`, `Wavetable`, `HarmonicWavetable`, `MultiShapeWavetable` (and
+  `LowPassGateVoice` through its carrier): the frequency is kept in Hz across
+  `prepare()`; 440 Hz set at 44.1 kHz played at 958 Hz after a prepare at 96 kHz.
+  `UnisonOscillator` keeps the value set, not the one clamped to Nyquist
 - `AdsrEnvelope` with a curve: a `noteOff` or `noteOn` during the attack, and a
   second one during a release or retrigger fade, no longer jump the output (by
   up to 0.25 at curve ±1). At curve < 0 releases and fades run down to

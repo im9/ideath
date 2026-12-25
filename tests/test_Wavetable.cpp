@@ -478,3 +478,31 @@ TEST_CASE("Wavetable: 4-bit normalization maps [0,15] to [-1,+1]", "[wavetable]"
     REQUIRE_THAT(s1, WithinAbs(1.0f, 1e-6f));
     REQUIRE_THAT(s2, WithinAbs(-1.0f, 1e-6f));
 }
+
+TEST_CASE("Wavetable: frequency survives prepare() at a new rate", "[wavetable]")
+{
+    // prepare() resets the phase, so an instance set at 44.1 kHz and moved to
+    // `rate` must run bit for bit like one set at `rate`: the increment is
+    // the same float expression f / rate in both.  30 kHz is clamped at
+    // 44.1 kHz but not at 96 kHz: the setting itself is kept, not its clamped
+    // value, so it plays at 96 kHz as set there.
+    for (float freq : {440.0f, 30000.0f})
+        for (float rate : {96000.0f, 22050.0f})
+        {
+            ideath::Wavetable moved = ideath::Wavetable::sawTable();
+            moved.prepare(44100.0f);
+            moved.setFrequency(freq);
+            ideath::Wavetable fresh = ideath::Wavetable::sawTable();
+            fresh.prepare(rate);
+            fresh.setFrequency(freq);
+            moved.prepare(rate);
+            for (int i = 0; i < 2000; ++i)
+            {
+                INFO("freq " << freq << " rate " << rate << " sample " << i);
+                REQUIRE(moved.process() == fresh.process());
+                REQUIRE(moved.getPhase() == fresh.getPhase());
+                if (i == 0)
+                    REQUIRE(moved.getPhase() > 0.0f); // not vacuous: it runs
+            }
+        }
+}

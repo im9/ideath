@@ -484,3 +484,33 @@ TEST_CASE("HarmonicWavetable: process before prepare is silent, not a crash",
     hw.setFrequency(440.0f);
     REQUIRE(hw.process() == 0.0f);
 }
+
+TEST_CASE("HarmonicWavetable: frequency survives prepare() at a new rate", "[harmonic_wavetable]")
+{
+    // prepare() resets the phase, so an instance set at 44.1 kHz and moved to
+    // `rate` must run bit for bit like one set at `rate`: the increment is
+    // the same float expression f / rate in both.  30 kHz is clamped at
+    // 44.1 kHz but not at 96 kHz: the setting itself is kept, not its clamped
+    // value, so it plays at 96 kHz as set there.
+    for (float freq : {440.0f, 30000.0f})
+        for (float rate : {96000.0f, 22050.0f})
+        {
+            ideath::HarmonicWavetable moved;
+            moved.prepare(44100.0f);
+            moved.setFrequency(freq);
+            ideath::HarmonicWavetable fresh;
+            fresh.prepare(rate);
+            fresh.setFrequency(freq);
+            moved.setMorphPosition(0.5f);
+            fresh.setMorphPosition(0.5f);
+            moved.prepare(rate);
+            for (int i = 0; i < 2000; ++i)
+            {
+                INFO("freq " << freq << " rate " << rate << " sample " << i);
+                REQUIRE(moved.process() == fresh.process());
+                REQUIRE(moved.getPhase() == fresh.getPhase());
+                if (i == 0)
+                    REQUIRE(moved.getPhase() > 0.0f); // not vacuous: it runs
+            }
+        }
+}

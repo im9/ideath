@@ -73,6 +73,7 @@ const float* sharedTables()
 void HarmonicWavetable::prepare(float sampleRate)
 {
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    updateIncrement();
     tables_ = sharedTables();
     reset();
 }
@@ -91,8 +92,13 @@ void HarmonicWavetable::setMorphPosition(float pos)
 void HarmonicWavetable::setFrequency(float freqHz)
 {
     if (std::isnan(freqHz)) return;
-    freqHz = std::clamp(freqHz, 0.0f, sampleRate_ * 0.45f);
-    phaseInc_ = freqHz / sampleRate_;
+    freqHz_ = freqHz;
+    updateIncrement();
+}
+
+void HarmonicWavetable::updateIncrement()
+{
+    phaseInc_ = std::clamp(freqHz_, 0.0f, sampleRate_ * 0.45f) / sampleRate_;
 }
 
 float HarmonicWavetable::process()
