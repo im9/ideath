@@ -17,6 +17,7 @@ public:
     void reset();
 
     /// Delay time in seconds. Clamped to [1 sample, maxDelay].
+    /// Kept in seconds across prepare().
     void setDelay(float delaySec);
 
     /// Feedback amount. Clamped to [-0.999, 0.999].
@@ -40,6 +41,7 @@ private:
     int bufferSize_ = 0;
     int writePos_ = 0;
     float maxDelaySamples_ = 0.0f;
+    float delaySec_ = 0.0f; // as asked, kept across prepare()
     float delaySamples_ = 1.0f;
     float feedback_ = 0.0f;
     float damp_ = 0.0f;

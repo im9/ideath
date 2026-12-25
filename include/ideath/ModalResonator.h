@@ -98,6 +98,8 @@ public:
     ModalResonator();
 
     void prepare(float sampleRate);
+    /// Silence every partial and restart the excitation noise, so the same
+    /// strikes after reset() give the same output.
     void reset();
 
     /// Set the fundamental frequency (Hz).  Clamped to
@@ -105,7 +107,8 @@ public:
     void setFundamental(float hz);
 
     /// Set the number of active partials.  Clamped to `[1, kMaxPartials]`.
-    /// Inactive partials are held in reset and contribute zero output.
+    /// Inactive partials are held in reset and contribute zero output; a
+    /// partial that comes back is silent until the next strike.
     void setPartialCount(int n);
 
     /// Set the harmonic ratio of partial `idx` to the fundamental.  The

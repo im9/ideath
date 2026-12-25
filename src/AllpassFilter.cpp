@@ -19,8 +19,7 @@ void AllpassFilter::prepare(float sampleRate, float maxDelaySec)
     bufferSize_       = maxDelaySamples_;
     buffer_.assign(static_cast<size_t>(bufferSize_), 0.0f);
     writePos_         = 0;
-    delaySamples_     = std::min(delaySamples_, maxDelaySamples_);
-    if (delaySamples_ < 1) delaySamples_ = 1;
+    setDelay(delaySec_); // kept in seconds, clamped to this buffer
 }
 
 void AllpassFilter::reset()
@@ -32,6 +31,7 @@ void AllpassFilter::reset()
 void AllpassFilter::setDelay(float delaySec)
 {
     if (std::isnan(delaySec)) return;
+    delaySec_ = delaySec;
     // Clamped while still a float: an inf or huge delay must not reach the cast.
     const float requested = std::clamp(delaySec * sampleRate_, 1.0f,
                                        static_cast<float>(maxDelaySamples_));

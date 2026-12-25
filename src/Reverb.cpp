@@ -55,6 +55,25 @@ float Reverb::CombFilter::process(float input, float feedback, float damp1, floa
     return output;
 }
 
+float Reverb::CombFilter::processFreeze(float input, float gain, float damp1,
+                                        float damp2, float hold)
+{
+    float output = buffer[index];
+
+    // The low-pass keeps running while its share is mixed out, so leaving
+    // freeze picks it up with current state.  At hold = 1 (gain and input 0)
+    // the cell gets exactly what was read from it: lossless, so nothing
+    // decays into denormals either.
+    filterStore = output * damp2 + filterStore * damp1 + kAntiDenormal;
+
+    buffer[index] = input + filterStore * gain + output * hold;
+
+    if (++index >= bufSize)
+        index = 0;
+
+    return output;
+}
+
 // --- AllpassFilter ---
 
 void Reverb::AllpassFilter::setSize(int size)
@@ -109,6 +128,7 @@ void Reverb::prepare(float sampleRate)
         allpassR_[i].setSize(len + kStereoSpread);
     }
 
+    freezeStep_ = detail::rampStep(kFreezeRampSec, sampleRate_);
     updateParams();
     reset();
 }
@@ -119,6 +139,8 @@ void Reverb::reset()
     for (auto& c : combR_) c.clear();
     for (auto& a : allpassL_) a.clear();
     for (auto& a : allpassR_) a.clear();
+    // Nothing is sounding, so there is nothing to click.
+    freezeAmount_ = freeze_ ? 1.0f : 0.0f;
 }
 
 void Reverb::setSize(float size)
@@ -143,45 +165,54 @@ void Reverb::setMix(float mix)
 
 void Reverb::setFreeze(bool freeze)
 {
-    freeze_ = freeze;
-    updateParams();
+    freeze_ = freeze; // process() ramps freezeAmount_ toward it
 }
 
 void Reverb::updateParams()
 {
-    if (freeze_)
-    {
-        feedback_ = 1.0f;
-        damp1_ = 0.0f;
-        damp2_ = 1.0f;
-    }
-    else
-    {
-        // Map size 0–1 to feedback 0.7–0.98 (canonical Freeverb:
-        //   roomsize = size * scaleroom + offsetroom, with
-        //   scaleroom = 0.28 and offsetroom = 0.7).
-        feedback_ = 0.7f + size_ * 0.28f;
-        // Damp: damp1 is the LP coefficient, damp2 = 1 - damp1
-        damp1_ = damp_ * 0.4f;
-        damp2_ = 1.0f - damp1_;
-    }
+    // Map size 0–1 to feedback 0.7–0.98 (canonical Freeverb:
+    //   roomsize = size * scaleroom + offsetroom, with
+    //   scaleroom = 0.28 and offsetroom = 0.7).
+    feedback_ = 0.7f + size_ * 0.28f;
+    // Damp: damp1 is the LP coefficient, damp2 = 1 - damp1
+    damp1_ = damp_ * 0.4f;
+    damp2_ = 1.0f - damp1_;
 }
 
 std::pair<float, float> Reverb::process(float input)
 {
-    // Canonical Freeverb mutes the comb input while frozen: the combs run
-    // at fb = 1, so anything added would recirculate forever and grow.
     // A non-finite sample is silence: it would otherwise stay in the combs.
-    float in = freeze_ ? 0.0f : detail::finiteOrZero(input) * kInputGain;
+    float in = detail::finiteOrZero(input) * kInputGain;
 
     // Parallel comb filters
     float outL = 0.0f;
     float outR = 0.0f;
 
-    for (int i = 0; i < kNumCombs; ++i)
+    if (!freeze_ && freezeAmount_ == 0.0f)
     {
-        outL += combL_[i].process(in, feedback_, damp1_, damp2_);
-        outR += combR_[i].process(in, feedback_, damp1_, damp2_);
+        for (int i = 0; i < kNumCombs; ++i)
+        {
+            outL += combL_[i].process(in, feedback_, damp1_, damp2_);
+            outR += combR_[i].process(in, feedback_, damp1_, damp2_);
+        }
+    }
+    else
+    {
+        // Frozen or on the way: one position moves the input gain, the loop
+        // gain and the damping together.  Switched in one sample, each is a
+        // step written into the combs, heard one pass (25–37 ms) later.
+        // The input is muted because the combs then run at unity gain:
+        // anything added would recirculate forever and grow.
+        freezeAmount_ = std::clamp(freezeAmount_ + (freeze_ ? freezeStep_ : -freezeStep_),
+                                   0.0f, 1.0f);
+        const float hold = freezeAmount_;
+        const float gain = feedback_ * (1.0f - hold);
+        in *= 1.0f - hold;
+        for (int i = 0; i < kNumCombs; ++i)
+        {
+            outL += combL_[i].processFreeze(in, gain, damp1_, damp2_, hold);
+            outR += combR_[i].processFreeze(in, gain, damp1_, damp2_, hold);
+        }
     }
 
     // Series allpass filters (diffusion)

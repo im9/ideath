@@ -31,7 +31,8 @@ public:
     void reset();
 
     /// Delay time in seconds.  Clamped to [1 sample, maxDelaySec].
-    /// Integer-sample truncation (no fractional interpolation).
+    /// Integer-sample truncation (no fractional interpolation).  Kept in
+    /// seconds across prepare().
     void setDelay(float delaySec);
 
     /// Diffusion coefficient g.  Clamped to [-0.99, 0.99] so the pole
@@ -50,6 +51,7 @@ private:
     int bufferSize_ = 0;
     int writePos_ = 0;
     int maxDelaySamples_ = 0;
+    float delaySec_ = 0.0f; // as asked, kept across prepare()
     int delaySamples_ = 1;
     float g_ = 0.5f;
 };
