@@ -6,13 +6,6 @@
 
 namespace ideath {
 
-// Per-sample step of a linear 0 → 1 rise in `seconds`, at least one sample.
-static float attackStep(float seconds, float sampleRate)
-{
-    const float samples = std::max(1.0f, seconds * sampleRate);
-    return 1.0f / samples;
-}
-
 // ---- DecayEnvelope ----
 
 void DecayEnvelope::prepare(float sampleRate)
@@ -98,7 +91,7 @@ void AdsrEnvelope::setAttack(float seconds)
     if (std::isnan(seconds)) return;
     attackSec_ = seconds;
     hasAttack_ = true;
-    attackRate_ = attackStep(seconds, sampleRate_);
+    attackRate_ = detail::rampStep(seconds, sampleRate_);
 }
 
 void AdsrEnvelope::setDecay(float seconds)
@@ -331,7 +324,7 @@ void AREnvelope::setAttack(float seconds)
     if (std::isnan(seconds)) return;
     attackSec_ = seconds;
     hasAttack_ = true;
-    attackRate_ = attackStep(seconds, sampleRate_);
+    attackRate_ = detail::rampStep(seconds, sampleRate_);
 }
 
 void AREnvelope::setRelease(float seconds)

@@ -704,7 +704,10 @@ IDEATH_DETAIL_FORCE_INLINE void BasicMatrixSynth<N>::renderOperators(float* y)
                     x.noiseA = x.noiseB;
                     x.noiseB = randomSign(x.rng);
                 }
-                this->advancePhase(op, inc * (1.0 + static_cast<double>(dev)));
+                // One expression, not advancePhase(): the compiler may fuse the
+                // multiply into the sum, and that rounding is part of the output.
+                op.phase += inc * (1.0 + static_cast<double>(dev));
+                op.phase -= std::floor(op.phase);
                 break;
             }
             case Kind::Filter:

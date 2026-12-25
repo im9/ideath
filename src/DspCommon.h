@@ -37,6 +37,14 @@ inline float decayCoef60(float seconds, float sampleRate)
     return std::exp(-6.9078f / samples);
 }
 
+// Per-sample step of a linear 0 → 1 ramp lasting `seconds`, at least one
+// sample.
+inline float rampStep(float seconds, float sampleRate)
+{
+    const float samples = std::max(1.0f, seconds * sampleRate);
+    return 1.0f / samples;
+}
+
 // log(cosh(u)), the antiderivative of tanh, without overflow:
 // cosh u = e^|u|·(1 + e^(−2|u|))/2.
 inline double logCosh(double u)

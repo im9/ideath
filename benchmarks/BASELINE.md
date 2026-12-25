@@ -302,7 +302,7 @@ than comparing cross-host.
   MatrixFM rows above stand.  One finding on the way: with the operator
   loop behind the CRTP hook, clang kept it out of line for N = 4 and the
   2× row lost ≈ 30 % (two calls per output sample, y[] through the stack);
-  the hook is forced inline (`IDEATH_MATRIX_INLINE`, which clang honours
+  the hook is forced inline (`IDEATH_DETAIL_FORCE_INLINE`, which clang honours
   only on the in-class declaration: on the definition alone the 4-operator
   rows lost 14–34 % again).  The MatrixSynth6 rows above were re-measured
   after review fixes (constant-variance Noise interpolation, Ring input

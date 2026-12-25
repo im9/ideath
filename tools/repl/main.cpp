@@ -368,9 +368,17 @@ int main()
         std::cout << prompt() << std::flush;
     }
 
-    tcpServer.stop(); // no command can start a view after this
-    stopView(g_scopeView);
-    stopView(g_spectrumView);
+    const auto stopViews = [] {
+        stopView(g_scopeView);
+        stopView(g_spectrumView);
+    };
+    {
+        // Before the server, whose stop() can wait for a connected client.
+        std::lock_guard<std::mutex> lock(cmdMutex);
+        stopViews();
+    }
+    tcpServer.stop();
+    stopViews(); // one a client started in between
     g_wsServer.stop();
 
     // --- Cleanup ---

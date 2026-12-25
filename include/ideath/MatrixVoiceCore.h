@@ -2,6 +2,7 @@
 
 #include "Antialiasing.h"
 #include "Envelope.h"
+#include <cmath>
 
 // Forces the per-sample operator hook (and the small functions it is made of)
 // into the core's render loop: without it clang -O3 keeps the 4-operator loop
