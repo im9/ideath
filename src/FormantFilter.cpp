@@ -5,10 +5,6 @@
 
 namespace ideath {
 
-// Static constexpr member definitions (required pre-C++17 inline)
-constexpr float FormantFilter::kFreqs[kNumVowels][3];
-constexpr float FormantFilter::kGains[kNumVowels][3];
-
 FormantFilter::FormantFilter()
 {
     // The bands start as default SVFilters (1 kHz low-pass); tune them to the
@@ -34,14 +30,18 @@ void FormantFilter::reset()
 void FormantFilter::setMorph(float morph)
 {
     if (std::isnan(morph)) return;
-    morph_ = std::clamp(morph, 0.0f, kMaxMorph);
+    const float m = std::clamp(morph, 0.0f, kMaxMorph);
+    if (m == morph_) return;
+    morph_ = m;
     updateFormants();
 }
 
 void FormantFilter::setShift(float semitones)
 {
     if (std::isnan(semitones)) return;
-    shift_ = std::clamp(semitones, -kMaxShiftSemitones, kMaxShiftSemitones);
+    const float s = std::clamp(semitones, -kMaxShiftSemitones, kMaxShiftSemitones);
+    if (s == shift_) return;
+    shift_ = s;
     // exp2(0) = 1 exactly, so a zero shift leaves every frequency untouched.
     shiftRatio_ = std::exp2(shift_ / 12.0f);
     updateFormants();
@@ -50,7 +50,9 @@ void FormantFilter::setShift(float semitones)
 void FormantFilter::setResonance(float resonance)
 {
     if (std::isnan(resonance)) return;
-    resonance_ = std::clamp(resonance, 0.0f, 1.0f);
+    const float r = std::clamp(resonance, 0.0f, 1.0f);
+    if (r == resonance_) return;
+    resonance_ = r;
     updateFormants();
 }
 

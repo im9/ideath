@@ -1,13 +1,12 @@
 #include <ideath/LFO.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
 namespace ideath {
+
+using detail::kTwoPi;
 
 namespace {
 
@@ -15,7 +14,7 @@ namespace {
 
 inline float waveSine(float phase)
 {
-    return std::sin(2.0f * static_cast<float>(M_PI) * phase);
+    return std::sin(kTwoPi * phase);
 }
 
 inline float waveTriangle(float phase)
@@ -213,13 +212,7 @@ float LFO::process()
                 break;
             case Waveform::SampleAndHold:
                 if (phase_ < prevPhase_)
-                {
-                    noiseState_ ^= noiseState_ << 13;
-                    noiseState_ ^= noiseState_ >> 17;
-                    noiseState_ ^= noiseState_ << 5;
-                    constexpr float kScale = 2.0f / 4294967295.0f;
-                    holdValue_ = static_cast<float>(noiseState_) * kScale - 1.0f;
-                }
+                    holdValue_ = detail::nextBipolar(noiseState_);
                 carrier = holdValue_;
                 break;
         }

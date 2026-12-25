@@ -178,6 +178,14 @@ private:
     {
         double G = 0.0;
         double s = 0.0;
+
+        double lowpass(double x)
+        {
+            const double v = (x - s) * G;
+            const double lp = v + s;
+            s = lp + v + 1e-25; // denormal guard
+            return lp;
+        }
     };
 
     void updateTight();

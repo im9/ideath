@@ -2,20 +2,6 @@
 
 #include "MatrixVoiceCore.h"
 
-// Force-inlines the per-sample hook into MatrixVoiceCore's render loop
-// (see MatrixVoiceCore.inl); the attribute has to be on this declaration
-// for clang to honour it.  A caller's own definition is saved here and
-// restored at the end of this header.
-#pragma push_macro("IDEATH_MATRIX_INLINE")
-#undef IDEATH_MATRIX_INLINE
-#if defined(_MSC_VER)
-#define IDEATH_MATRIX_INLINE __forceinline
-#elif defined(__GNUC__) || defined(__clang__)
-#define IDEATH_MATRIX_INLINE inline __attribute__((always_inline))
-#else
-#define IDEATH_MATRIX_INLINE inline
-#endif
-
 namespace ideath {
 
 /// N-operator FM with free routing: the wiring is a modulation matrix, not a
@@ -229,7 +215,7 @@ private:
     friend class detail::MatrixVoiceCore<N, BasicMatrixFM<N>>;
 
     // MatrixVoiceCore hooks: sine operators keep no state of their own.
-    IDEATH_MATRIX_INLINE void renderOperators(float* y);
+    IDEATH_DETAIL_FORCE_INLINE void renderOperators(float* y);
     void onRate() {}
     void onReset() {}
     void beginNote() {}
@@ -247,5 +233,3 @@ using MatrixFM = BasicMatrixFM<4>;
 using MatrixFM6 = BasicMatrixFM<6>;
 
 } // namespace ideath
-
-#pragma pop_macro("IDEATH_MATRIX_INLINE")

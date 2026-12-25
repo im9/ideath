@@ -85,6 +85,7 @@ private:
     /// current LFO phase.  Extracted so `processMono` and `processStereo` share
     /// the same delay math.
     float voiceDelay(int i) const;
+    void updatePan();
 
     float sampleRate_        = 44100.0f;
     std::vector<float> buffer_;
@@ -92,6 +93,8 @@ private:
     int writePos_            = 0;
 
     int   voiceCount_        = 3;
+    float panL_[kMaxVoices]  = {};       // equal-power pan of each voice
+    float panR_[kMaxVoices]  = {};
     float rateHz_            = 0.5f;
     float phaseInc_          = 0.0f;
     float depthMs_           = 3.0f;     // kept in ms so prepare() re-derives the samples

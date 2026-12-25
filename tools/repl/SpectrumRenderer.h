@@ -1,8 +1,11 @@
 #pragma once
 
+#include "Braille.h"
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <cstring>
 #include <string>
 #include <sstream>
 #include <vector>
@@ -105,14 +108,6 @@ public:
             barHeight[x] = static_cast<int>(norm * pxH + 0.5f);
         }
 
-        // Braille dot bits
-        static const int dotBits[4][2] = {
-            {0x01, 0x08},
-            {0x02, 0x10},
-            {0x04, 0x20},
-            {0x40, 0x80}
-        };
-
         // Frequency labels for reference lines
         static const float refFreqs[] = {100.0f, 1000.0f, 10000.0f};
         static const char* refLabels[] = {"100", "1k", "10k"};
@@ -171,11 +166,11 @@ public:
                     {
                         int pixY = cellTop + dy;
                         if (pixY >= barTop)
-                            bits |= dotBits[dy][dx];
+                            bits |= kBrailleDots[dy][dx];
                     }
                 }
 
-                oss << encodeUTF8(0x2800 + bits);
+                oss << brailleUtf8(bits);
             }
             oss << '\n';
         }
@@ -253,27 +248,6 @@ private:
                 }
             }
         }
-    }
-
-    static std::string encodeUTF8(int cp)
-    {
-        std::string s;
-        if (cp < 0x80)
-        {
-            s += static_cast<char>(cp);
-        }
-        else if (cp < 0x800)
-        {
-            s += static_cast<char>(0xC0 | (cp >> 6));
-            s += static_cast<char>(0x80 | (cp & 0x3F));
-        }
-        else
-        {
-            s += static_cast<char>(0xE0 | (cp >> 12));
-            s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-            s += static_cast<char>(0x80 | (cp & 0x3F));
-        }
-        return s;
     }
 };
 

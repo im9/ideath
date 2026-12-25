@@ -1,5 +1,5 @@
 #include <ideath/Saturation.h>
-#include "NonFinite.h"
+#include "DspCommon.h"
 #include <algorithm>
 #include <cmath>
 
@@ -23,22 +23,14 @@ float softClip(float input)
 
 namespace {
 
-// log(cosh(u)) without overflow: cosh u = e^|u|·(1 + e^(−2|u|))/2.
-double logCosh(double u)
-{
-    const double a = std::fabs(u);
-    return a + std::log1p(std::exp(-2.0 * a)) - 0.69314718055994530942;
-}
-
 // Below this |x − x₁| the F difference is ill-conditioned; use the
 // midpoint (see header).
 constexpr double kMinStep = 1e-5;
 
 } // namespace
 
-void AntialiasedTanh::prepare(float sampleRate)
+void AntialiasedTanh::prepare(float /*sampleRate*/)
 {
-    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     reset();
 }
 
@@ -64,17 +56,6 @@ void AntialiasedTanh::setAntialiasing(Antialiasing mode)
     reset();
 }
 
-float AntialiasedTanh::latencySamples() const
-{
-    switch (mode_)
-    {
-        case Antialiasing::Adaa:   return 0.5f;
-        case Antialiasing::Adaa2x: return detail::Halfband2x::kLatency + 0.25f;
-        case Antialiasing::Off:    break;
-    }
-    return 0.0f;
-}
-
 float AntialiasedTanh::adaa(float x)
 {
     const double d = static_cast<double>(drive_);
@@ -82,10 +63,10 @@ float AntialiasedTanh::adaa(float x)
     // when the drive moved, so both ends use the same antiderivative.
     if (prevFDrive_ != drive_)
     {
-        prevF_ = logCosh(d * static_cast<double>(prevInput_));
+        prevF_ = detail::logCosh(d * static_cast<double>(prevInput_));
         prevFDrive_ = drive_;
     }
-    const double f = logCosh(d * static_cast<double>(x));
+    const double f = detail::logCosh(d * static_cast<double>(x));
     const double step = static_cast<double>(x) - static_cast<double>(prevInput_);
     float y;
     if (std::fabs(step) < kMinStep)
@@ -104,13 +85,7 @@ float AntialiasedTanh::process(float input)
         case Antialiasing::Adaa:
             return adaa(input);
         case Antialiasing::Adaa2x:
-        {
-            float even, odd;
-            halfband_.upsample(input, even, odd);
-            const float ye = adaa(even);
-            const float yo = adaa(odd);
-            return halfband_.downsample(ye, yo);
-        }
+            return halfband_.process(input, [this](float v) { return adaa(v); });
         case Antialiasing::Off:
             break;
     }

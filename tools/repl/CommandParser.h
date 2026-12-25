@@ -9,6 +9,10 @@ namespace ideath { namespace repl {
 /// Returns false if the command is "quit" or "exit".
 bool parseCommand(const std::string& line, SharedState& shared);
 
+/// A number, or `fallback` for anything else.  "nan" and "inf" parse as
+/// floats but are not settings: they get the fallback too.
+float parseFloat(const std::string& s, float fallback);
+
 /// Print available commands.
 void printHelp();
 

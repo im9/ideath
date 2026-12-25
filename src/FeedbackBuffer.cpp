@@ -1,9 +1,12 @@
 #include <ideath/FeedbackBuffer.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
+
+using detail::kAntiDenormal;
 
 void FeedbackBuffer::prepare(float sampleRate, float maxLengthSec)
 {
@@ -94,11 +97,7 @@ void FeedbackBuffer::play()
 {
     if (loopLength_ > 0)
     {
-        // For negative speed, start at end of playable region
-        if (speed_ < 0.0f)
-            readPos_ = static_cast<double>(effectiveLength() - 1);
-        else
-            readPos_ = 0.0;
+        readPos_ = startPosition();
         mode_ = Mode::Playing;
     }
 }
@@ -107,12 +106,24 @@ void FeedbackBuffer::overdub()
 {
     if (loopLength_ > 0)
     {
-        if (speed_ < 0.0f)
-            readPos_ = static_cast<double>(effectiveLength() - 1);
-        else
-            readPos_ = 0.0;
+        readPos_ = startPosition();
         mode_ = Mode::Overdub;
     }
+}
+
+double FeedbackBuffer::startPosition() const
+{
+    // For negative speed, start at end of playable region
+    return speed_ < 0.0f ? static_cast<double>(effectiveLength() - 1) : 0.0;
+}
+
+double FeedbackBuffer::wrapPosition(double pos) const
+{
+    const double len = static_cast<double>(effectiveLength());
+    pos = std::fmod(pos, len);
+    if (pos < 0.0)
+        pos += len;
+    return pos;
 }
 
 int FeedbackBuffer::effectiveLength() const
@@ -161,12 +172,7 @@ float FeedbackBuffer::readSample(int pos) const
 float FeedbackBuffer::readInterpolated(double pos) const
 {
     const int effLen = effectiveLength();
-    const double len = static_cast<double>(effLen);
-
-    // Wrap into [0, effectiveLength)
-    pos = std::fmod(pos, len);
-    if (pos < 0.0)
-        pos += len;
+    pos = wrapPosition(pos);
 
     int i0 = static_cast<int>(pos);
     int i1 = i0 + 1;
@@ -204,34 +210,20 @@ float FeedbackBuffer::process(float input)
 
     case Mode::Playing:
         output = readInterpolated(readPos_);
-        readPos_ += static_cast<double>(speed_);
-        // Wrap in the effective (crossfade-aware) region
-        {
-            const double len = static_cast<double>(effectiveLength());
-            readPos_ = std::fmod(readPos_, len);
-            if (readPos_ < 0.0)
-                readPos_ += len;
-        }
+        readPos_ = wrapPosition(readPos_ + static_cast<double>(speed_));
         return input * (1.0f - mix_) + output * mix_;
 
     case Mode::Overdub:
     {
         const float existing = readInterpolated(readPos_);
         output = existing;
-        const double len = static_cast<double>(effectiveLength());
         // Tape-style: write at read position. Skip write when frozen (speed=0)
         if (speed_ != 0.0f)
         {
-            double wrappedPos = std::fmod(readPos_, len);
-            if (wrappedPos < 0.0)
-                wrappedPos += len;
-            const int wp = static_cast<int>(wrappedPos);
-            buffer_[static_cast<size_t>(wp)] = input + existing * feedback_ + 1e-25f;
+            const int wp = static_cast<int>(wrapPosition(readPos_));
+            buffer_[static_cast<size_t>(wp)] = input + existing * feedback_ + kAntiDenormal;
         }
-        readPos_ += static_cast<double>(speed_);
-        readPos_ = std::fmod(readPos_, len);
-        if (readPos_ < 0.0)
-            readPos_ += len;
+        readPos_ = wrapPosition(readPos_ + static_cast<double>(speed_));
         return input * (1.0f - mix_) + output * mix_;
     }
     }

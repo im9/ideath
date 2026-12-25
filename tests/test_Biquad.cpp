@@ -189,7 +189,7 @@ TEST_CASE("Biquad: long-run stability (10 seconds)", "[biquad]")
 TEST_CASE("Biquad: cutoff at minimum (10 Hz) near-silences signal", "[biquad]")
 {
     ideath::Biquad bq;
-    // sanitizeParams clamps freq to [10, sr*0.45]. At 10 Hz LP, a 440 Hz
+    // setLowpass clamps freq to [10, sr*0.45]. At 10 Hz LP, a 440 Hz
     // sine is 44× above cutoff → heavily attenuated.
     bq.setLowpass(10.0f, 0.707f, kSampleRate);
 
@@ -205,7 +205,7 @@ TEST_CASE("Biquad: cutoff at minimum (10 Hz) near-silences signal", "[biquad]")
 TEST_CASE("Biquad: cutoff at Nyquist limit is near-passthrough", "[biquad]")
 {
     ideath::Biquad bq;
-    // sanitizeParams clamps to sr*0.45 = 19845 Hz. LP at Nyquist: everything passes.
+    // setLowpass clamps to sr*0.45 = 19845 Hz. LP at Nyquist: everything passes.
     bq.setLowpass(22050.0f, 0.707f, kSampleRate);
 
     constexpr int N = 4096;
@@ -222,7 +222,7 @@ TEST_CASE("Biquad: cutoff at Nyquist limit is near-passthrough", "[biquad]")
 TEST_CASE("Biquad: minimum Q produces flat response", "[biquad]")
 {
     ideath::Biquad bq;
-    // sanitizeParams clamps Q to ≥0.01. At very low Q the filter is overdamped.
+    // setLowpass clamps Q to ≥0.01. At very low Q the filter is overdamped.
     bq.setLowpass(1000.0f, 0.01f, kSampleRate);
 
     constexpr int N = 4096;

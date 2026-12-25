@@ -65,7 +65,6 @@ private:
     /// Steps 1–5 above for one input peak magnitude; advances the shared
     /// write index.  Returns the gain for the sample leaving the delay.
     float computeGain(float peak);
-    void clearState();
 
     float sampleRate_ = 44100.0f;
     float thresholdLinear_ = 1.0f;

@@ -1,8 +1,8 @@
 #pragma once
 
+#include "PreDelay.h"
 #include "ReverbTank.h"
 #include <utility>
-#include <vector>
 
 namespace ideath {
 
@@ -72,11 +72,7 @@ private:
     float size_ = 0.7f;
     float mix_ = 0.5f;
 
-    std::vector<float> preDelay_;
-    int preDelayMask_ = 0;
-    int preDelayWrite_ = 0;
-    int preDelaySamples_ = 0;
-    float preDelaySec_ = 0.0f;
+    detail::PreDelay preDelay_;
 
     ReverbTank tank_;
 };

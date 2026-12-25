@@ -1,11 +1,20 @@
 #include <ideath/SpringReverb.h>
 #include <ideath/HallReverb.h>
 #include "Lanes4.h"
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
+
+using detail::kAntiDenormal;
+using detail::kPi;
+using detail::kPiD;
+using detail::kTwoPi;
+using detail::kTwoPiD;
+using detail::nextPow2;
+using detail::rotatePhasor;
 
 namespace {
 
@@ -14,9 +23,6 @@ using detail::Int4;
 using detail::load4;
 using detail::splat;
 using detail::store4;
-
-constexpr double kPi = 3.14159265358979323846;
-constexpr float kAntiDenormal = 1e-25f;
 
 // Allpass sections: 20 per spring in the loops, 16 rows × 4 lanes = 64 in the
 // onset cascade.  An allpass of order N turns the phase by N·π, so the area
@@ -78,24 +84,6 @@ constexpr float kInputHpHz = 20.0f;
 constexpr float kLfo2Ratio = 1.3717f;   // as ReverbTank: the LFOs never realign
 constexpr float kNoDampCorner = 0.49f;  // as ReverbTank: corner / sr without damping
 
-int nextPow2(int n)
-{
-    int p = 1;
-    while (p < n)
-        p <<= 1;
-    return p;
-}
-
-// Rotate a unit phasor by one step and renormalise it (one Newton step).
-void rotate(float& re, float& im, float stepRe, float stepIm)
-{
-    const float r = re * stepRe - im * stepIm;
-    const float i = re * stepIm + im * stepRe;
-    const float g = 1.5f - 0.5f * (r * r + i * i);
-    re = r * g;
-    im = i * g;
-}
-
 // Delay against frequency x = f / transition, unscaled: ∝ 1/√(1 − x²) below
 // (the group delay of a cut-off mode), rounded at the peak, falling as the
 // inverse square of the distance above.  0 at DC.
@@ -138,8 +126,8 @@ void designChirp(double transitionHz, double rate, int sections, float* a1, floa
             hi = df * (i + (target - a) / (b - a));
         }
         constexpr double kBeta = 0.85;
-        const double theta = kPi * (lo + hi) / rate;
-        const double half = kPi * (hi - lo) / rate;
+        const double theta = kPiD * (lo + hi) / rate;
+        const double half = kPiD * (hi - lo) / rate;
         const double eta = (1.0 - kBeta * std::cos(half)) / (1.0 - kBeta);
         const double r = eta - std::sqrt(eta * eta - 1.0);
         a1[m * spacing] = static_cast<float>(-2.0 * r * std::cos(theta));
@@ -319,11 +307,7 @@ void SpringReverb::prepare(float sampleRate)
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     const double sr = static_cast<double>(sampleRate_);
 
-    preDelay_.assign(static_cast<size_t>(
-                         nextPow2(static_cast<int>(std::ceil(kMaxPreDelay * sampleRate_)) + 1)),
-                     0.0f);
-    preDelayMask_ = static_cast<int>(preDelay_.size()) - 1;
-    preDelaySamples_ = static_cast<int>(preDelaySec_ * sampleRate_);
+    preDelay_.prepare(sampleRate_, kMaxPreDelay);
 
     // Allpass steps of 1/48 kHz or as near as whole samples allow (why: see
     // Cascade).
@@ -350,7 +334,7 @@ void SpringReverb::prepare(float sampleRate)
         for (int m = 0; m < kLoopRows; ++m)
         {
             const size_t at = static_cast<size_t>(m * kSprings + spring);
-            d += sectionDelay(loop_.a1[at], loop_.a2[at], 2.0 * kPi * hz / rate);
+            d += sectionDelay(loop_.a1[at], loop_.a2[at], kTwoPiD * hz / rate);
         }
         return d / rate;
     };
@@ -407,7 +391,7 @@ void SpringReverb::prepare(float sampleRate)
                           * std::pow(static_cast<double>(kDecorrModRateMaxHz)
                                          / static_cast<double>(kDecorrModRateMinHz),
                                      i / 3.0);
-        const double w = 2.0 * kPi * hz * kControlSamples / sr;
+        const double w = kTwoPiD * hz * kControlSamples / sr;
         decorrStep_[l] = { static_cast<float>(std::cos(w)), static_cast<float>(std::sin(w)) };
     }
     decorr_.prepare(static_cast<int>(std::ceil(longestDecorr)) + 4);
@@ -423,8 +407,7 @@ void SpringReverb::prepare(float sampleRate)
 
 void SpringReverb::reset()
 {
-    std::fill(preDelay_.begin(), preDelay_.end(), 0.0f);
-    preDelayWrite_ = 0;
+    preDelay_.reset();
     inputHp_.reset();
     inputHp2_.reset();
     onset_.reset();
@@ -441,7 +424,7 @@ void SpringReverb::reset()
     for (size_t i = 0; i < kSprings; ++i)
     {
         lines_.delay[i] = lineCentre_ + mod[i] * depth;
-        const double ph = 2.0 * kPi * static_cast<double>(i) / kSprings;
+        const double ph = kTwoPiD * static_cast<double>(i) / kSprings;
         decorrLfo_[i] = { static_cast<float>(std::cos(ph)), static_cast<float>(std::sin(ph)) };
         decorr_.delay[i] = decorrLength_[i] + decorrExcursion_[i] * decorrLfo_[i].im;
     }
@@ -476,9 +459,7 @@ void SpringReverb::setDamp(float damp)
 
 void SpringReverb::setPreDelay(float seconds)
 {
-    if (std::isnan(seconds)) return;
-    preDelaySec_ = std::clamp(seconds, 0.0f, kMaxPreDelay);
-    preDelaySamples_ = static_cast<int>(preDelaySec_ * sampleRate_);
+    preDelay_.setDelay(seconds);
 }
 
 void SpringReverb::setModDepth(float depth)
@@ -491,7 +472,7 @@ void SpringReverb::setModRate(float rateHz)
 {
     if (std::isnan(rateHz)) return;
     modRate_ = std::clamp(rateHz, 0.05f, 5.0f);
-    const float w1 = 6.2831853f * modRate_ * kControlSamples / sampleRate_;
+    const float w1 = kTwoPi * modRate_ * kControlSamples / sampleRate_;
     const float w2 = w1 * kLfo2Ratio;
     lfoStep1_ = { std::cos(w1), std::sin(w1) };
     lfoStep2_ = { std::cos(w2), std::sin(w2) };
@@ -522,8 +503,8 @@ void SpringReverb::updateGains()
     // Damping corner: ReverbTank::updateGains(), with each spring's pass time
     // at the reference frequency.
     const float refHz = std::min(ReverbTank::kDampRefHz, 0.45f * sampleRate_);
-    const float omegaRef = std::tan(3.14159265f * refHz / sampleRate_);
-    const float omegaMax = std::tan(3.14159265f * kNoDampCorner);
+    const float omegaRef = std::tan(kPi * refHz / sampleRate_);
+    const float omegaMax = std::tan(kPi * kNoDampCorner);
     for (size_t i = 0; i < kSprings; ++i)
     {
         gain_[i] = std::exp(perSample * (lineLength_[i] + static_cast<float>(kLoopRows * loop_.stretch)));
@@ -539,8 +520,8 @@ void SpringReverb::updateGains()
 
 void SpringReverb::updateModulation()
 {
-    rotate(lfo1_.re, lfo1_.im, lfoStep1_.re, lfoStep1_.im);
-    rotate(lfo2_.re, lfo2_.im, lfoStep2_.re, lfoStep2_.im);
+    rotatePhasor(lfo1_, lfoStep1_);
+    rotatePhasor(lfo2_, lfoStep2_);
     const float depth = modDepth_ * kMaxModSec * sampleRate_;
     const Lanes mod = { lfo1_.im, lfo2_.im, lfo1_.re, lfo2_.re };
     for (int i = 0; i < kSprings; ++i)
@@ -548,7 +529,7 @@ void SpringReverb::updateModulation()
         const size_t l = static_cast<size_t>(i);
         lines_.rampTo(i, lineCentre_ + mod[l] * depth);
         Phasor& p = decorrLfo_[l];
-        rotate(p.re, p.im, decorrStep_[l].re, decorrStep_[l].im);
+        rotatePhasor(p, decorrStep_[l]);
         decorr_.rampTo(i, decorrLength_[l] + decorrExcursion_[l] * p.im);
     }
 }
@@ -557,11 +538,7 @@ std::pair<float, float> SpringReverb::process(float input)
 {
     // The dry path passes the sample itself; the pre-delay stores a
     // non-finite one as 0.
-    const float in = detail::finiteOrZero(input);
-    preDelay_[static_cast<size_t>(preDelayWrite_)] = in;
-    const float delayed =
-        preDelay_[static_cast<size_t>((preDelayWrite_ - preDelaySamples_) & preDelayMask_)];
-    preDelayWrite_ = (preDelayWrite_ + 1) & preDelayMask_;
+    const float delayed = preDelay_.process(detail::finiteOrZero(input));
 
     if (freeze_ ? freezeAmount_ < 1.0f : freezeAmount_ > 0.0f)
     {

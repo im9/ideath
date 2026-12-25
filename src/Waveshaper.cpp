@@ -1,15 +1,18 @@
 #include <ideath/Waveshaper.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
 
+using detail::kPiD;
+
 namespace detail {
 
 void DcBlocker::prepare(float sampleRate, float cornerHz)
 {
-    const double g = std::tan(3.14159265358979323846 * static_cast<double>(cornerHz)
+    const double g = std::tan(kPiD * static_cast<double>(cornerHz)
                               / static_cast<double>(sampleRate));
     G_ = g / (1.0 + g);
     reset();
@@ -24,13 +27,6 @@ namespace {
 float ceilingFor(float b)
 {
     return std::exp2(-Waveshaper::kBiasOctaves * std::max(b, 0.0f));
-}
-
-// log(cosh(u)) without overflow: cosh u = e^|u|·(1 + e^(−2|u|))/2.
-double logCosh(double u)
-{
-    const double a = std::fabs(u);
-    return a + std::log1p(std::exp(-2.0 * a)) - 0.69314718055994530942;
 }
 
 // Below this |x − x₁| the F difference is replaced by the midpoint value
@@ -62,7 +58,7 @@ double shapeIntegral(Waveshaper::Mode mode, double u, double aPos, double aNeg, 
     const double a = u >= 0.0 ? aPos : aNeg;
     if (mode == Waveshaper::Mode::HardClip)
         return v <= a ? 0.5 * v * v : a * v - 0.5 * a * a;
-    return a * a * logCosh(v / a);
+    return a * a * detail::logCosh(v / a);
 }
 
 } // namespace
@@ -152,17 +148,6 @@ void Waveshaper::setAntialiasing(Antialiasing mode)
     halfband_.reset();
 }
 
-float Waveshaper::latencySamples() const
-{
-    switch (aaMode_)
-    {
-        case Antialiasing::Adaa:   return 0.5f;
-        case Antialiasing::Adaa2x: return detail::Halfband2x::kLatency + 0.25f;
-        case Antialiasing::Off:    break;
-    }
-    return 0.0f;
-}
-
 float Waveshaper::curveAt(float x) const
 {
     // Same expressions as curve(), with the ceilings cached.
@@ -207,14 +192,8 @@ float Waveshaper::process(float input)
             y = adaa(input);
             break;
         case Antialiasing::Adaa2x:
-        {
-            float even, odd;
-            halfband_.upsample(input, even, odd);
-            const float ye = adaa(even);
-            const float yo = adaa(odd);
-            y = halfband_.downsample(ye, yo);
+            y = halfband_.process(input, [this](float v) { return adaa(v); });
             break;
-        }
         case Antialiasing::Off:
         default:
             y = curveAt(input);

@@ -1,9 +1,12 @@
 #include <ideath/DelayLine.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <cmath>
 #include <algorithm>
 
 namespace ideath {
+
+using detail::kAntiDenormal;
 
 void DelayLine::prepare(float sampleRate, float maxDelaySec)
 {
@@ -75,7 +78,7 @@ float DelayLine::process(float input)
     float wet = (delaySamples_ < 1.0f) ? input : readDelay();
 
     // Write input + feedback into buffer (DC offset prevents denormals in feedback loop)
-    buffer_[static_cast<size_t>(writePos_)] = input + wet * feedback_ + 1e-25f;
+    buffer_[static_cast<size_t>(writePos_)] = input + wet * feedback_ + kAntiDenormal;
 
     // Advance write position
     ++writePos_;

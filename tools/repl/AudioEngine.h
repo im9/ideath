@@ -75,11 +75,6 @@ private:
     SVFilter filter_;
     FormantFilter formant_;
     bool formantWasEnabled_ = false;
-    // Values last handed to formant_ (its defaults until then): each setter
-    // recomputes three band-passes (three tan()), so they run on change only.
-    float formantMorph_ = 0.0f;
-    float formantShift_ = 0.0f;
-    float formantResonance_ = 0.5f;
     BitCrusher crush_;
     DelayLine delay_;
     TapeDelay tapeDelay_;
@@ -146,8 +141,6 @@ private:
     Phaser phaser_;
 
     DecayEnvelope pitchEnv_;
-    float baseFreq_ = 440.0f;
-    bool stopped_ = true;
     bool delayCleared_ = false;
     Portamento gainSmoother_;
 
@@ -158,13 +151,34 @@ private:
     int seqSamplesPerStep_ = 0;
     int seqGateSamples_ = 0;
     bool seqGateOpen_ = false;
-    float seqVelocity_ = 1.0f;
 
     void advanceSequencer();
-    /// Push the note's KarplusStrong settings, then pluck (pluck() takes the
-    /// exciter level and sizes its DC correction to the current line).
-    void pluckKarplus(float freq);
+    /// Start the note of the current step.  The gain jumps to the step's
+    /// velocity, or ramps to it.
+    void triggerStep(bool jumpToGain);
+    void triggerNote(float freq, float velocity);
     void releaseVoices();
+    void pushKarplusParams(float freq);
+
+    // This sample's modulator values (0 while the modulator is off).
+    struct Modulation
+    {
+        float lfo = 0.0f; // bipolar
+        float fg = 0.0f;  // unipolar
+    };
+
+    // The stages of process(), in signal order.
+    float modulatedPitch(Modulation& mod);
+    float processSource(float freq);
+    float processFilters(float sample, const Modulation& mod);
+    float processDynamics(float sample);
+    float processDrive(float sample);
+    float processCrossover(float sample);
+    float processModulationEffects(float sample);
+    void processDelays(float& sample, float& side);
+    std::pair<float, float> processReverb(float sample, float side);
+
+    void resetIdleEffects();
 };
 
 }} // namespace ideath::repl

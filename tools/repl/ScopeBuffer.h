@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Braille.h"
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -93,17 +94,6 @@ public:
             py[x] = std::max(0, std::min(pxH - 1, y));
         }
 
-        // Braille dot positions within a character cell (2 cols x 4 rows):
-        //   col0: row0=0x01, row1=0x02, row2=0x04, row3=0x40
-        //   col1: row0=0x08, row1=0x10, row2=0x20, row3=0x80
-        // Braille base codepoint: U+2800
-        static const int dotBits[4][2] = {
-            {0x01, 0x08},
-            {0x02, 0x10},
-            {0x04, 0x20},
-            {0x40, 0x80}
-        };
-
         int midPixelY = pxH / 2;
 
         std::ostringstream oss;
@@ -133,8 +123,8 @@ public:
                     int pixY = cellTop + dy;
                     if (pixY == midPixelY)
                     {
-                        bits |= dotBits[dy][0];
-                        bits |= dotBits[dy][1];
+                        bits |= kBrailleDots[dy][0];
+                        bits |= kBrailleDots[dy][1];
                     }
                 }
 
@@ -149,7 +139,7 @@ public:
                     if (sampleY >= cellTop && sampleY < cellTop + 4)
                     {
                         int dy = sampleY - cellTop;
-                        bits |= dotBits[dy][dx];
+                        bits |= kBrailleDots[dy][dx];
                     }
 
                     // Connect vertically to previous column to avoid gaps
@@ -163,15 +153,13 @@ public:
                             if (fy >= cellTop && fy < cellTop + 4)
                             {
                                 int dy = fy - cellTop;
-                                bits |= dotBits[dy][dx];
+                                bits |= kBrailleDots[dy][dx];
                             }
                         }
                     }
                 }
 
-                // Encode as UTF-8 braille character (U+2800 + bits)
-                int codepoint = 0x2800 + bits;
-                oss << encodeUTF8(codepoint);
+                oss << brailleUtf8(bits);
             }
             oss << '\n';
         }
@@ -200,32 +188,14 @@ public:
         return oss.str();
     }
 
+    /// Lines render() draws (for ANSI cursor movement): two borders, the rows
+    /// and the stats.
+    static constexpr int totalLines(int height) { return height + 3; }
+
 private:
     std::array<float, kCapacity> buf_{};
     std::atomic<size_t> writePos_{0};
     std::atomic<bool> enabled_{false};
-
-    /// Encode a Unicode codepoint (U+2800..U+28FF) to UTF-8 string.
-    static std::string encodeUTF8(int cp)
-    {
-        std::string s;
-        if (cp < 0x80)
-        {
-            s += static_cast<char>(cp);
-        }
-        else if (cp < 0x800)
-        {
-            s += static_cast<char>(0xC0 | (cp >> 6));
-            s += static_cast<char>(0x80 | (cp & 0x3F));
-        }
-        else
-        {
-            s += static_cast<char>(0xE0 | (cp >> 12));
-            s += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-            s += static_cast<char>(0x80 | (cp & 0x3F));
-        }
-        return s;
-    }
 };
 
 }} // namespace ideath::repl

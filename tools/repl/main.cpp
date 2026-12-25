@@ -8,51 +8,82 @@
 #include "WsServer.h"
 #include "SpectrumRenderer.h"
 
+#include <atomic>
+#include <functional>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <mutex>
 #include <thread>
 #include <chrono>
-#include <cmath>
 
 static ideath::repl::TrackManager g_tracks;
 static ideath::repl::WsServer g_wsServer(7778);
 static int g_activeTrack = 0; // command-thread only, protected by cmdMutex
 
-// --- Scope / Spectrum auto-refresh ---
-static std::atomic<bool> g_scopeAutoRunning{false};
-static std::thread g_scopeThread;
-static std::atomic<bool> g_spectrumAutoRunning{false};
-static std::thread g_spectrumThread;
+// --- Scope / spectrum views ---------------------------------------------
 
-static void scopeAutoLoop()
+constexpr int kViewWidth = 72;  // characters
+constexpr int kViewHeight = 14; // rows of the plot, without borders and labels
+
+static std::string renderScope()
 {
-    auto& scope = g_tracks.getScope();
-    scope.setEnabled(true);
+    float buf[1024];
+    const size_t n = g_tracks.getScope().snapshot(buf, std::size(buf));
+    return ideath::repl::ScopeBuffer::render(buf, n, kViewWidth, kViewHeight,
+                                             g_tracks.getLimiter().getGainReductionDb());
+}
+
+static std::string renderSpectrum()
+{
+    float buf[ideath::repl::SpectrumRenderer::kFFTSize];
+    const size_t n = g_tracks.getScope().snapshot(buf, std::size(buf));
+    return ideath::repl::SpectrumRenderer::render(buf, n, ideath::repl::kReplSampleRate,
+                                                  kViewWidth, kViewHeight);
+}
+
+/// A plot of the captured output: drawn once, or redrawn in place on its own
+/// thread until stopped.
+struct View
+{
+    const char* command;
+    const char* title;
+    std::string (*render)();
+    int lines; // lines render() draws, for the ANSI cursor-up
+
+    std::atomic<bool> running{false};
+    std::thread thread;
+};
+
+static View g_scopeView{ "scope", "Scope", renderScope,
+                         ideath::repl::ScopeBuffer::totalLines(kViewHeight) };
+static View g_spectrumView{ "spectrum", "Spectrum", renderSpectrum,
+                            ideath::repl::SpectrumRenderer::totalLines(kViewHeight) };
+
+/// Both views read one capture buffer: it stays on while either is running.
+static void stopCaptureIfUnused()
+{
+    if (!g_scopeView.running.load(std::memory_order_relaxed)
+        && !g_spectrumView.running.load(std::memory_order_relaxed))
+        g_tracks.getScope().setEnabled(false);
+}
+
+static void viewLoop(View& view)
+{
+    g_tracks.getScope().setEnabled(true);
 
     // Let the buffer fill before first render
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-    constexpr size_t kSamples = 1024;
-    constexpr int kWidth = 72;
-    constexpr int kHeight = 14;
-    // ANSI: lines to move up = kHeight + 3 (top border + rows + bottom border + stats)
-    constexpr int kTotalLines = kHeight + 3;
-
     bool firstDraw = true;
-
-    while (g_scopeAutoRunning.load(std::memory_order_relaxed))
+    while (view.running.load(std::memory_order_relaxed))
     {
-        float buf[kSamples];
-        size_t n = scope.snapshot(buf, kSamples);
-
-        float gr = g_tracks.getLimiter().getGainReductionDb();
-        std::string rendered = ideath::repl::ScopeBuffer::render(buf, n, kWidth, kHeight, gr);
+        const std::string rendered = view.render();
 
         // Move cursor up to overwrite previous frame (except first)
         if (!firstDraw)
-            std::cout << "\033[" << kTotalLines << "A";
+            std::cout << "\033[" << view.lines << "A";
         std::cout << rendered << std::flush;
         firstDraw = false;
 
@@ -60,74 +91,22 @@ static void scopeAutoLoop()
     }
 }
 
-static void scopeAutoStart()
+static void startView(View& view)
 {
-    if (g_scopeAutoRunning.load(std::memory_order_relaxed))
+    if (view.running.load(std::memory_order_relaxed))
         return;
-    g_scopeAutoRunning.store(true, std::memory_order_relaxed);
-    g_scopeThread = std::thread(scopeAutoLoop);
+    view.running.store(true, std::memory_order_relaxed);
+    view.thread = std::thread(viewLoop, std::ref(view));
 }
 
-static void scopeAutoStop()
+static void stopView(View& view)
 {
-    if (!g_scopeAutoRunning.load(std::memory_order_relaxed))
+    if (!view.running.load(std::memory_order_relaxed))
         return;
-    g_scopeAutoRunning.store(false, std::memory_order_relaxed);
-    if (g_scopeThread.joinable())
-        g_scopeThread.join();
-    g_tracks.getScope().setEnabled(false);
-}
-
-// --- Spectrum auto-refresh ---
-static void spectrumAutoLoop()
-{
-    auto& scope = g_tracks.getScope();
-    scope.setEnabled(true);
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    constexpr size_t kSamples = ideath::repl::SpectrumRenderer::kFFTSize;
-    constexpr int kWidth = 72;
-    constexpr int kHeight = 14;
-    constexpr int kTotalLines = ideath::repl::SpectrumRenderer::totalLines(kHeight);
-
-    bool firstDraw = true;
-
-    while (g_spectrumAutoRunning.load(std::memory_order_relaxed))
-    {
-        float buf[kSamples];
-        size_t n = scope.snapshot(buf, kSamples);
-
-        std::string rendered = ideath::repl::SpectrumRenderer::render(
-            buf, n, 44100.0f, kWidth, kHeight);
-
-        if (!firstDraw)
-            std::cout << "\033[" << kTotalLines << "A";
-        std::cout << rendered << std::flush;
-        firstDraw = false;
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    }
-}
-
-static void spectrumAutoStart()
-{
-    if (g_spectrumAutoRunning.load(std::memory_order_relaxed))
-        return;
-    g_spectrumAutoRunning.store(true, std::memory_order_relaxed);
-    g_spectrumThread = std::thread(spectrumAutoLoop);
-}
-
-static void spectrumAutoStop()
-{
-    if (!g_spectrumAutoRunning.load(std::memory_order_relaxed))
-        return;
-    g_spectrumAutoRunning.store(false, std::memory_order_relaxed);
-    if (g_spectrumThread.joinable())
-        g_spectrumThread.join();
-    // Only disable scope if scope auto isn't also running
-    if (!g_scopeAutoRunning.load(std::memory_order_relaxed))
-        g_tracks.getScope().setEnabled(false);
+    view.running.store(false, std::memory_order_relaxed);
+    if (view.thread.joinable())
+        view.thread.join();
+    stopCaptureIfUnused();
 }
 
 static void audioCallback(ma_device* /*device*/, void* output, const void* /*input*/, ma_uint32 frameCount)
@@ -142,17 +121,6 @@ static void audioCallback(ma_device* /*device*/, void* output, const void* /*inp
         out[2 * i + 1] = r;
         g_wsServer.pushSample(0.5f * (l + r));
     }
-}
-
-/// A number, or `fallback` for anything else ("nan" and "inf" included).
-static float parseFloat(const std::string& s, float fallback)
-{
-    try
-    {
-        const float v = std::stof(s);
-        return std::isfinite(v) ? v : fallback;
-    }
-    catch (...) { return fallback; }
 }
 
 static void printTrackStatus()
@@ -239,7 +207,7 @@ static bool handleTrackCommand(const std::string& line)
         std::string vstr;
         if (iss >> vstr)
         {
-            float v = parseFloat(vstr, 1.0f);
+            float v = ideath::repl::parseFloat(vstr, 1.0f);
             g_tracks.getMix(trackIdx).volume.store(v, std::memory_order_relaxed);
             std::cout << "Track " << trackNum << " volume: " << v << std::endl;
         }
@@ -283,7 +251,7 @@ static bool handleLimiterCommand(const std::string& line)
     else
     {
         // Treat as threshold in dB
-        float dB = parseFloat(arg, 0.0f);
+        float dB = ideath::repl::parseFloat(arg, 0.0f);
         g_tracks.setLimiterThreshold(dB);
         g_tracks.limiterEnabled.store(true, std::memory_order_relaxed);
         std::cout << "Limiter threshold: " << dB << " dB" << std::endl;
@@ -291,92 +259,35 @@ static bool handleLimiterCommand(const std::string& line)
     return true;
 }
 
-/// Handle scope command. Returns true if handled.
-static bool handleScopeCommand(const std::string& line)
+/// Handle "<view> [on|off]". Returns true if handled.
+static bool handleViewCommand(const std::string& line, View& view)
 {
     std::istringstream iss(line);
     std::string cmd;
     iss >> cmd;
-    if (cmd != "scope") return false;
+    if (cmd != view.command) return false;
 
     std::string arg;
-    if (iss >> arg)
+    iss >> arg;
+    if (arg == "off")
     {
-        if (arg == "off")
-        {
-            scopeAutoStop();
-            std::cout << "Scope OFF" << std::endl;
-            return true;
-        }
-        if (arg == "on")
-        {
-            std::cout << "Scope ON (auto-refresh, 'scope off' to stop)" << std::endl;
-            scopeAutoStart();
-            return true;
-        }
+        stopView(view);
+        std::cout << view.title << " OFF" << std::endl;
+        return true;
+    }
+    if (arg == "on")
+    {
+        std::cout << view.title << " ON (auto-refresh, '" << view.command
+                  << " off' to stop)" << std::endl;
+        startView(view);
+        return true;
     }
 
     // No argument — one-shot snapshot
-    auto& scope = g_tracks.getScope();
-    scope.setEnabled(true);
-
+    g_tracks.getScope().setEnabled(true);
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-    constexpr size_t kSamples = 1024;
-    float buf[kSamples];
-    size_t n = scope.snapshot(buf, kSamples);
-
-    float gr = g_tracks.getLimiter().getGainReductionDb();
-    std::cout << ideath::repl::ScopeBuffer::render(buf, n, 72, 14, gr);
-
-    // Disable capture if auto mode isn't running
-    if (!g_scopeAutoRunning.load(std::memory_order_relaxed))
-        scope.setEnabled(false);
-
-    return true;
-}
-
-/// Handle spectrum command. Returns true if handled.
-static bool handleSpectrumCommand(const std::string& line)
-{
-    std::istringstream iss(line);
-    std::string cmd;
-    iss >> cmd;
-    if (cmd != "spectrum") return false;
-
-    std::string arg;
-    if (iss >> arg)
-    {
-        if (arg == "off")
-        {
-            spectrumAutoStop();
-            std::cout << "Spectrum OFF" << std::endl;
-            return true;
-        }
-        if (arg == "on")
-        {
-            std::cout << "Spectrum ON (auto-refresh, 'spectrum off' to stop)" << std::endl;
-            spectrumAutoStart();
-            return true;
-        }
-    }
-
-    // No argument — one-shot snapshot
-    auto& scope = g_tracks.getScope();
-    scope.setEnabled(true);
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-    constexpr size_t kSamples = ideath::repl::SpectrumRenderer::kFFTSize;
-    float buf[kSamples];
-    size_t n = scope.snapshot(buf, kSamples);
-
-    std::cout << ideath::repl::SpectrumRenderer::render(buf, n, 44100.0f, 72, 14);
-
-    if (!g_scopeAutoRunning.load(std::memory_order_relaxed)
-        && !g_spectrumAutoRunning.load(std::memory_order_relaxed))
-        scope.setEnabled(false);
-
+    std::cout << view.render();
+    stopCaptureIfUnused();
     return true;
 }
 
@@ -386,9 +297,9 @@ static void processLine(const std::string& line)
         return;
     if (handleLimiterCommand(line))
         return;
-    if (handleScopeCommand(line))
+    if (handleViewCommand(line, g_scopeView))
         return;
-    if (handleSpectrumCommand(line))
+    if (handleViewCommand(line, g_spectrumView))
         return;
     ideath::repl::parseCommand(line, g_tracks.getShared(g_activeTrack));
 }
@@ -452,16 +363,22 @@ int main()
     {
         std::lock_guard<std::mutex> lock(cmdMutex);
         if (line == "quit" || line == "exit")
-        {
-            scopeAutoStop();
-            spectrumAutoStop();
             break;
-        }
         processLine(line);
         std::cout << prompt() << std::flush;
     }
 
+    const auto stopViews = [] {
+        stopView(g_scopeView);
+        stopView(g_spectrumView);
+    };
+    {
+        // Before the server, whose stop() can wait for a connected client.
+        std::lock_guard<std::mutex> lock(cmdMutex);
+        stopViews();
+    }
     tcpServer.stop();
+    stopViews(); // one a client started in between
     g_wsServer.stop();
 
     // --- Cleanup ---

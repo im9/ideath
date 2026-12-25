@@ -7,11 +7,7 @@
 
 namespace ideath {
 
-namespace {
-
-constexpr float kTwoPi = 6.28318530717958647692f;
-
-} // namespace
+using detail::kTwoPi;
 
 template <int N>
 BasicMatrixFM<N>::BasicMatrixFM()
@@ -33,29 +29,20 @@ float BasicMatrixFM<N>::getModulation(int src, int dst) const
 }
 
 template <int N>
-IDEATH_MATRIX_INLINE void BasicMatrixFM<N>::renderOperators(float* y)
+IDEATH_DETAIL_FORCE_INLINE void BasicMatrixFM<N>::renderOperators(float* y)
 {
     auto& ops = this->ops_;
-    const auto& mod = this->mod_;
     for (int dst = 0; dst < N; ++dst)
     {
         auto& op = ops[dst];
 
-        // Phase input (header: lower-numbered sources this sample, higher-
-        // numbered ones from the previous sample, self as the mean of the
-        // last two outputs).
-        float pm = mod[dst][dst].value * 0.5f * (op.y1 + op.y2);
-        for (int src = 0; src < dst; ++src)
-            pm += mod[src][dst].value * y[src];
-        for (int src = dst + 1; src < N; ++src)
-            pm += mod[src][dst].value * ops[src].y1;
+        // Phase input, in radians.
+        const float pm = this->addInputs(this->selfFeedback(dst), y, dst);
 
-        const float env = op.env.process();
-        const float gain = env * this->level_[dst].value * op.velFactor;
+        const float gain = this->nextGain(dst);
         y[dst] = gain != 0.0f ? std::sin(kTwoPi * static_cast<float>(op.phase) + pm) * gain : 0.0f;
 
-        op.phase += op.phaseInc;
-        op.phase -= std::floor(op.phase);
+        this->advancePhase(op, op.phaseInc);
     }
 }
 

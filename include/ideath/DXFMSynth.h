@@ -97,14 +97,12 @@ private:
         float velSens = 1.0f;
         float pmSens = 0.0f;
         float amSens = 0.0f;
-        float prevOut = 0.0f;
         AdsrEnvelope env;
 
         void prepareAndReset(float sr)
         {
             env.prepare(sr);
             phase = 0.0f;
-            prevOut = 0.0f;
         }
     };
 

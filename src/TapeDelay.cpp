@@ -1,4 +1,5 @@
 #include <ideath/TapeDelay.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <ideath/Saturation.h>
 #include <algorithm>
@@ -6,8 +7,10 @@
 
 namespace ideath {
 
-static constexpr float kAntiDenormal = 1e-25f;
-static constexpr float kTwoPi = 6.283185307f;
+using detail::kAntiDenormal;
+using detail::kTwoPi;
+using detail::nextPow2;
+using detail::rotatePhasor;
 
 // Shortest read: 4-point Hermite needs the sample one newer than the
 // interpolation interval, and the current input is written after the read.
@@ -63,9 +66,7 @@ void TapeDelay::prepare(float sampleRate, float maxDelaySec)
     // + 4: Hermite reads two samples past the integer delay; the extra
     // keeps the oldest read clear of the write head.  Power of two, so the
     // four taps wrap with a mask instead of a branch each.
-    bufferSize_ = 1;
-    while (bufferSize_ < static_cast<int>(maxDelaySamples_) + 4)
-        bufferSize_ <<= 1;
+    bufferSize_ = nextPow2(static_cast<int>(maxDelaySamples_) + 4);
     bufferMask_ = bufferSize_ - 1;
     diffuserSamples_ = 0.0f;
     for (Loop* loop : { &a_, &b_ })
@@ -382,18 +383,8 @@ void TapeDelay::writeLoop(Loop& loop, float value)
     loop.writePos = (loop.writePos + 1) & bufferMask_;
 }
 
-// Wow and flutter are rotating phasors (cos, sin): one complex multiply a
-// sample instead of a sin() and a cos() per LFO.  The magnitude is pulled
-// back to 1 each sample (one Newton step for 1/√(re² + im²)), so it cannot
-// drift over a long run; this replaces the phase accumulator's wrap.
-void TapeDelay::rotate(Phasor& p, const Phasor& step)
-{
-    const float re = p.re * step.re - p.im * step.im;
-    const float im = p.re * step.im + p.im * step.re;
-    const float g = 1.5f - 0.5f * (re * re + im * im);
-    p = { re * g, im * g };
-}
-
+// Wow and flutter are rotating phasors (cos, sin), renormalised every
+// sample; this replaces a phase accumulator and its wrap.
 void TapeDelay::advanceLfos(float& wow, float& flutter, float* wowQ, float* flutterQ)
 {
     wow = wow_.im;
@@ -403,8 +394,8 @@ void TapeDelay::advanceLfos(float& wow, float& flutter, float* wowQ, float* flut
         *wowQ = wow_.re;
         *flutterQ = flutter_.re;
     }
-    rotate(wow_, wowStep_);
-    rotate(flutter_, flutterStep_);
+    rotatePhasor(wow_, wowStep_);
+    rotatePhasor(flutter_, flutterStep_);
 }
 
 float TapeDelay::process(float input)

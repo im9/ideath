@@ -46,8 +46,6 @@ public:
     float getGainReductionDb() const;
 
 private:
-    void updateTimeCoeffs();
-
     float sampleRate_ = 44100.0f;
     float thresholdDb_ = -20.0f;
     float ratio_ = 4.0f;

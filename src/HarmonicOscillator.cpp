@@ -1,13 +1,12 @@
 #include <ideath/HarmonicOscillator.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
 
-namespace {
-constexpr float kTwoPi = 6.28318530717958647692f;
-} // namespace
+using detail::kTwoPi;
 
 HarmonicOscillator::HarmonicOscillator()
 {
@@ -30,11 +29,7 @@ void HarmonicOscillator::reset()
     std::uint32_t state = kPhaseSeed;
     for (int i = 0; i < kMaxPartials; ++i)
     {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        // Map uint32 to [0, 1) — divide by 2^32 (exact via float division).
-        phase_[i] = static_cast<float>(state) * (1.0f / 4294967296.0f);
+        phase_[i] = detail::nextUnipolar(state);
     }
 }
 

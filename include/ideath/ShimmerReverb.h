@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Biquad.h"
+#include "PreDelay.h"
 #include "ReverbTank.h"
 #include <array>
 #include <utility>
@@ -157,11 +158,7 @@ private:
     ReverbTank::DcBlocker sourceHp_;
     float grainPowerCoeff_ = 0.0f;
 
-    std::vector<float> preDelay_;
-    int preDelayMask_ = 0;
-    int preDelayWrite_ = 0;
-    int preDelaySamples_ = 0;
-    float preDelaySec_ = 0.0f;
+    detail::PreDelay preDelay_;
 
     std::array<Voice, kNumVoices> voices_;
 

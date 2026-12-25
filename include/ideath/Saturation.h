@@ -46,14 +46,13 @@ public:
     Antialiasing getAntialiasing() const { return mode_; }
 
     /// Delay in samples: 0 (Off), 0.5 (Adaa), 22.75 (Adaa2x).
-    float latencySamples() const;
+    float latencySamples() const { return detail::adaaLatency(mode_); }
 
     float process(float input);
 
 private:
     float adaa(float x);
 
-    float sampleRate_ = 44100.0f;
     float drive_ = 1.0f;
     Antialiasing mode_ = Antialiasing::Adaa;
     float prevInput_ = 0.0f;

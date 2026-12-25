@@ -1,12 +1,21 @@
 #include <ideath/UnisonOscillator.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
 
+using detail::kTwoPi;
+
 namespace {
-constexpr float kTwoPi = 6.28318530718f;
+// Per-voice slightly different drift rates. Without this, voices share
+// a single sine — phase-shifted but still correlated. Small random-ish
+// multipliers keep each voice's pitch wandering independently.
+constexpr float kRateJitter[UnisonOscillator::kMaxVoices] = {
+    1.000f, 1.137f, 0.872f, 1.241f, 0.913f, 1.078f, 0.955f, 1.193f,
+    0.831f, 1.064f, 1.158f, 0.897f, 1.022f, 1.211f, 0.943f, 1.105f
+};
 }
 
 void UnisonOscillator::prepare(float sampleRate)
@@ -31,15 +40,7 @@ void UnisonOscillator::reset()
         driftPhase_[i] = std::fmod(static_cast<float>(i) * 0.6180339887f, 1.0f);
     }
 
-    // Per-voice slightly different drift rates. Without this, voices share
-    // a single sine — phase-shifted but still correlated. Small random-ish
-    // multipliers keep each voice's pitch wandering independently.
-    static constexpr float kRateJitter[kMaxVoices] = {
-        1.000f, 1.137f, 0.872f, 1.241f, 0.913f, 1.078f, 0.955f, 1.193f,
-        0.831f, 1.064f, 1.158f, 0.897f, 1.022f, 1.211f, 0.943f, 1.105f
-    };
-    for (int i = 0; i < kMaxVoices; ++i)
-        driftPhaseInc_[i] = (driftRateHz_ * kRateJitter[i]) / sampleRate_;
+    updateDriftIncrements();
     driftInit_ = true;
 }
 
@@ -61,12 +62,10 @@ void UnisonOscillator::setVoiceCount(int count)
         const int left = kDriftControlInterval - driftPos_;
         for (int i = oldCount; i < voiceCount_; ++i)
         {
-            const float rNow = std::pow(2.0f, std::sin(driftPhase_[i] * kTwoPi)
-                                                  * driftAmountCents_ / 1200.0f);
+            const float rNow = driftRatio(i);
             driftPhase_[i] += driftPhaseInc_[i] * static_cast<float>(left);
             driftPhase_[i] -= std::floor(driftPhase_[i]);
-            const float rEnd = std::pow(2.0f, std::sin(driftPhase_[i] * kTwoPi)
-                                                  * driftAmountCents_ / 1200.0f);
+            const float rEnd = driftRatio(i);
             driftRatioStep_[i] = left > 0 ? (rEnd - rNow) / static_cast<float>(left) : 0.0f;
             driftRatio0_[i] = rNow - driftRatioStep_[i] * static_cast<float>(driftPos_);
         }
@@ -132,13 +131,24 @@ void UnisonOscillator::setDriftRate(float hz)
     // No upper bound, and an inf increment makes the drift phase NaN.
     if (!std::isfinite(hz)) return;
     driftRateHz_ = std::max(0.0f, hz);
-    static constexpr float kRateJitter[kMaxVoices] = {
-        1.000f, 1.137f, 0.872f, 1.241f, 0.913f, 1.078f, 0.955f, 1.193f,
-        0.831f, 1.064f, 1.158f, 0.897f, 1.022f, 1.211f, 0.943f, 1.105f
-    };
+    updateDriftIncrements();
+    // A new rate takes effect at the next interval boundary.
+}
+
+void UnisonOscillator::updateDriftIncrements()
+{
     for (int i = 0; i < kMaxVoices; ++i)
         driftPhaseInc_[i] = (driftRateHz_ * kRateJitter[i]) / sampleRate_;
-    // A new rate takes effect at the next interval boundary.
+}
+
+float UnisonOscillator::driftCents(int i) const
+{
+    return std::sin(driftPhase_[i] * kTwoPi) * driftAmountCents_;
+}
+
+float UnisonOscillator::driftRatio(int i) const
+{
+    return std::pow(2.0f, driftCents(i) / 1200.0f);
 }
 
 float UnisonOscillator::getVoiceDriftCents(int i) const
@@ -146,7 +156,7 @@ float UnisonOscillator::getVoiceDriftCents(int i) const
     if (i < 0 || i >= kMaxVoices || driftAmountCents_ <= 0.0f)
         return 0.0f;
     if (driftInit_ || i >= voiceCount_)
-        return std::sin(driftPhase_[i] * kTwoPi) * driftAmountCents_;
+        return driftCents(i);
     const double ratio = static_cast<double>(driftRatio0_[i])
                          + static_cast<double>(driftRatioStep_[i] * static_cast<float>(driftPos_));
     return static_cast<float>(1200.0 * std::log2(ratio));
@@ -190,8 +200,7 @@ float UnisonOscillator::process(float waveform)
                 float r0;
                 if (driftInit_)
                 {
-                    const float c = std::sin(driftPhase_[i] * kTwoPi) * driftAmountCents_;
-                    r0 = std::pow(2.0f, c / 1200.0f);
+                    r0 = driftRatio(i);
                 }
                 else
                 {
@@ -201,8 +210,7 @@ float UnisonOscillator::process(float waveform)
                 }
                 driftPhase_[i] += driftPhaseInc_[i] * n;
                 driftPhase_[i] -= std::floor(driftPhase_[i]);
-                const float c1 = std::sin(driftPhase_[i] * kTwoPi) * driftAmountCents_;
-                const float r1 = std::pow(2.0f, c1 / 1200.0f);
+                const float r1 = driftRatio(i);
                 driftRatio0_[i] = r0;
                 driftRatioStep_[i] = (r1 - r0) / n;
             }

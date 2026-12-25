@@ -1,4 +1,5 @@
 #include <ideath/GranularProcessor.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 
 #include <algorithm>
@@ -6,6 +7,9 @@
 #include <limits>
 
 namespace ideath {
+
+using detail::kAntiDenormal;
+using detail::kTwoPi;
 
 namespace {
 
@@ -36,7 +40,7 @@ void GranularProcessor::reset()
     for (auto& g : grains_)
         g.active = false;
     // Deterministic seed — two instances reset to the same state.
-    rngState_ = seed_ != 0u ? seed_ : kZeroSeedState;
+    restartRng();
 }
 
 void GranularProcessor::writeSample(float input)
@@ -55,7 +59,7 @@ void GranularProcessor::writeSample(float input)
     // overwrite path stays a plain copy: the guard and the 0 · existing term
     // would both change the stored bits.
     if (sos_ > 0.0f)
-        slot = input * (1.0f - sos_) + slot * sos_ + 1e-25f;
+        slot = input * (1.0f - sos_) + slot * sos_ + kAntiDenormal;
     else
         slot = input;
     ++writePos_;
@@ -163,6 +167,11 @@ void GranularProcessor::setSeed(uint32_t seed)
     if (seed == seed_)
         return;
     seed_ = seed;
+    restartRng();
+}
+
+void GranularProcessor::restartRng()
+{
     rngState_ = seed_ != 0u ? seed_ : kZeroSeedState;
 }
 
@@ -203,15 +212,10 @@ int GranularProcessor::bufferSize() const
     return bufferSize_;
 }
 
-// xorshift32, matching ideath::Noise — same algorithm, separated state so
-// we don't disturb Noise instances elsewhere.
+// Own RNG state, so a cloud never disturbs Noise instances elsewhere.
 float GranularProcessor::nextUniform01()
 {
-    rngState_ ^= rngState_ << 13;
-    rngState_ ^= rngState_ >> 17;
-    rngState_ ^= rngState_ << 5;
-    constexpr float kScale = 1.0f / 4294967296.0f;  // 1 / 2^32
-    return static_cast<float>(rngState_) * kScale;
+    return detail::nextUnipolar(rngState_);
 }
 
 float GranularProcessor::nextUniformPM1()
@@ -316,7 +320,6 @@ float GranularProcessor::renderGrain(Grain& g) const
     const float sample = s0 + frac * (s1 - s0);
 
     // Hann window over envPhase ∈ [0, 1):  0.5 − 0.5·cos(2π·envPhase).
-    constexpr float kTwoPi = 6.28318530717958647692f;
     const float env = 0.5f - 0.5f * std::cos(kTwoPi * g.envPhase);
 
     // Advance read pointer (varispeed) and envelope.

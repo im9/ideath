@@ -1,13 +1,11 @@
 #include <ideath/Wavefolder.h>
-#include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
 
-void Wavefolder::prepare(float sampleRate)
+void Wavefolder::prepare(float /*sampleRate*/)
 {
-    sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     reset();
 }
 
@@ -41,17 +39,6 @@ void Wavefolder::setAntialiasing(Antialiasing mode)
     reset();
 }
 
-float Wavefolder::latencySamples() const
-{
-    switch (mode_)
-    {
-        case Antialiasing::Adaa:   return 0.5f;
-        case Antialiasing::Adaa2x: return detail::Halfband2x::kLatency + 0.25f; // + ½ sample at 2×
-        case Antialiasing::Off:    break;
-    }
-    return 0.0f;
-}
-
 float Wavefolder::adaa(float x)
 {
     // Mean of sin(d·t) over t ∈ [x₁, x]:
@@ -79,11 +66,7 @@ float Wavefolder::processAntialiased(float input)
 {
     if (mode_ == Antialiasing::Adaa)
         return adaa(input);
-    float even, odd;
-    halfband_.upsample(input, even, odd);
-    const float ye = adaa(even);
-    const float yo = adaa(odd);
-    return halfband_.downsample(ye, yo);
+    return halfband_.process(input, [this](float v) { return adaa(v); });
 }
 
 float Wavefolder::process(float input)

@@ -1,13 +1,14 @@
 #include <ideath/Distortion.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
 
 namespace ideath {
 
-namespace {
+using detail::kPiD;
 
-constexpr double kPi = 3.14159265358979323846;
+namespace {
 
 float dbToGain(float db) { return std::pow(10.0f, db / 20.0f); }
 
@@ -18,7 +19,7 @@ float onePoleCoeff(float seconds, float sampleRate)
 
 double tptG(float hz, float sampleRate)
 {
-    const double g = std::tan(kPi * static_cast<double>(hz) / static_cast<double>(sampleRate));
+    const double g = std::tan(kPiD * static_cast<double>(hz) / static_cast<double>(sampleRate));
     return g / (1.0 + g);
 }
 
@@ -240,9 +241,7 @@ float Distortion::process(float input)
 
     // Tight pre-shelf: y = x − k·lp(x).
     const double x = static_cast<double>(input);
-    const double preV = (x - tightPre_.s) * tightPre_.G;
-    const double preLp = preV + tightPre_.s;
-    tightPre_.s = preLp + preV + 1e-25;
+    const double preLp = tightPre_.lowpass(x);
     float p = static_cast<float>(x - tightK_ * preLp);
 
     // Sag, then the operating-point shift (in units of u = drive·x).
@@ -268,16 +267,11 @@ float Distortion::process(float input)
     // Tight post-shelf: solve y = x·(1 − k·G) − k·(1 − G)·s for x.
     const double y = static_cast<double>(c);
     const double post = (y + tightK_ * (1.0 - tightPost_.G) * tightPost_.s) * tightPostScale_;
-    const double postV = (post - tightPost_.s) * tightPost_.G;
-    const double postLp = postV + tightPost_.s;
-    tightPost_.s = postLp + postV + 1e-25;
+    tightPost_.lowpass(post);
 
     float w = dc_.process(static_cast<float>(post));
 
-    const double toneV = (static_cast<double>(w) - tone_.s) * tone_.G;
-    const double toneLp = toneV + tone_.s;
-    tone_.s = toneLp + toneV + 1e-25;
-    w = static_cast<float>(toneLp) * comp_;
+    w = static_cast<float>(tone_.lowpass(static_cast<double>(w))) * comp_;
 
     if (mix_ == 1.0f)
         return level_ * w;

@@ -1,4 +1,5 @@
 #include <ideath/FunctionGenerator.h>
+#include "DspCommon.h"
 #include "NonFinite.h"
 #include <algorithm>
 #include <cmath>
@@ -10,14 +11,8 @@ void FunctionGenerator::prepare(float sampleRate)
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     // Recompute increments against the new sample rate without forcing the
     // user to re-call setRise/setFall.
-    {
-        const float s = std::max(1.0f, riseTime_ * sampleRate_);
-        phaseIncRise_ = 1.0f / s;
-    }
-    {
-        const float s = std::max(1.0f, fallTime_ * sampleRate_);
-        phaseIncFall_ = 1.0f / s;
-    }
+    phaseIncRise_ = detail::rampStep(riseTime_, sampleRate_);
+    phaseIncFall_ = detail::rampStep(fallTime_, sampleRate_);
     reset();
 }
 
@@ -35,16 +30,14 @@ void FunctionGenerator::setRise(float seconds)
 {
     if (std::isnan(seconds)) return;
     riseTime_ = std::clamp(seconds, kMinTime, kMaxRise);
-    const float s = std::max(1.0f, riseTime_ * sampleRate_);
-    phaseIncRise_ = 1.0f / s;
+    phaseIncRise_ = detail::rampStep(riseTime_, sampleRate_);
 }
 
 void FunctionGenerator::setFall(float seconds)
 {
     if (std::isnan(seconds)) return;
     fallTime_ = std::clamp(seconds, kMinTime, kMaxFall);
-    const float s = std::max(1.0f, fallTime_ * sampleRate_);
-    phaseIncFall_ = 1.0f / s;
+    phaseIncFall_ = detail::rampStep(fallTime_, sampleRate_);
 }
 
 void FunctionGenerator::setCurve(float curve)
