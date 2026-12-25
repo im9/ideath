@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/FMSynth.h>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -597,4 +599,108 @@ TEST_CASE("FMSynth: noteOn clamps pitch to the sample rate and velocity to 1", "
     for (float y : ref) REQUIRE(std::isfinite(y));
     REQUIRE(play(3e38f, 1.0f) == ref);
     REQUIRE(play(kSampleRate, 2.0f) == ref);
+}
+
+namespace {
+
+// One sine carrier with a 5 ms attack.
+ideath::FMSynth sineVoice()
+{
+    ideath::FMSynth fm;
+    fm.prepare(kSampleRate);
+    for (int op = 0; op < 4; ++op)
+    {
+        fm.setLevel(op, op == 0 ? 1.0f : 0.0f);
+        fm.setAttack(op, 0.005f);
+        fm.setSustain(op, 1.0f);
+        fm.setRelease(op, 0.01f);
+    }
+    return fm;
+}
+
+} // namespace
+
+TEST_CASE("FMSynth: noteOn on a sounding voice does not click", "[fmsynth]")
+{
+    // Retriggered at every point of a 220 Hz cycle (44100/220 = 200.5
+    // samples), at any velocity.  The largest step is 0.85 × (sine slope
+    // 2π·220/44100 = 0.0313 + steepest slope of a half-cosine fade over 1 ms
+    // = 44 samples, π/88 = 0.0357); the new note's attack, 1/220.5, is slower.
+    constexpr float kMaxStep = 0.85f * (0.0313f + 0.0357f) + 1e-6f;
+    const float before = GENERATE(1.0f, 0.1f);
+    const float after = GENERATE(1.0f, 0.1f);
+    for (int offset = 0; offset < 201; offset += 10)
+    {
+        ideath::FMSynth fm = sineVoice();
+        fm.noteOn(220.0f, before);
+        float prev = 0.0f;
+        for (int i = 0; i < 2000 + offset; ++i)
+            prev = fm.process();
+        fm.noteOn(220.0f, after);
+        float maxStep = 0.0f;
+        for (int i = 0; i < 1000; ++i)
+        {
+            const float x = fm.process();
+            maxStep = std::max(maxStep, std::fabs(x - prev));
+            prev = x;
+        }
+        INFO("offset " << offset << ", velocity " << before << " to " << after);
+        CHECK(maxStep <= kMaxStep);
+    }
+}
+
+TEST_CASE("FMSynth: a retriggered note plays like one from silence", "[fmsynth]")
+{
+    // After the 44-sample fade the new note is the fresh one bit for bit,
+    // whatever played before; a noteOff during the fade keeps its distance
+    // to the noteOn, a later one acts at once.
+    const int gate = GENERATE(0, 10, 43, 500);
+    ideath::FMSynth fresh = sineVoice();
+    ideath::FMSynth used = sineVoice();
+    for (auto* fm : { &fresh, &used })
+    {
+        fm->setLevel(1, 0.5f);
+        fm->setFeedback(1, 0.4f);
+    }
+    used.setRatio(1, 1.5f);
+    used.noteOn(311.0f, 0.4f);
+    for (int i = 0; i < 1234; ++i) used.process();
+    used.noteOn(220.0f, 0.8f);
+    std::vector<float> retriggered;
+    for (int i = 0; i < 3044; ++i)
+    {
+        if (i == (gate < 44 ? gate : gate + 44)) used.noteOff();
+        if (i == 44) used.setRatio(1, 1.0f);
+        retriggered.push_back(used.process());
+    }
+    fresh.noteOn(220.0f, 0.8f);
+    INFO("gate " << gate);
+    for (int i = 0; i < 3000; ++i)
+    {
+        if (i == gate) fresh.noteOff();
+        REQUIRE(fresh.process() == retriggered[static_cast<size_t>(i) + 44]);
+    }
+    CHECK_FALSE(used.isActive()); // released: 10 ms to −60 dB, long done
+}
+
+TEST_CASE("FMSynth: a note from silence always starts at phase 0", "[fmsynth]")
+{
+    // Every operator idle: the second note repeats the first bit for bit.
+    ideath::FMSynth fm;
+    fm.prepare(kSampleRate);
+    for (int op = 0; op < 4; ++op)
+    {
+        fm.setAttack(op, 0.005f);
+        fm.setSustain(op, 1.0f);
+        fm.setRelease(op, 0.01f);
+        fm.setFeedback(op, 0.3f);
+    }
+    std::vector<float> first(2000);
+    fm.noteOn(220.0f);
+    for (float& x : first) x = fm.process();
+    fm.noteOff();
+    for (int i = 0; i < 4410; ++i) fm.process(); // 0.1 s, −600 dB
+    REQUIRE_FALSE(fm.isActive());
+    fm.noteOn(220.0f);
+    for (float x : first) REQUIRE(fm.process() == x);
 }

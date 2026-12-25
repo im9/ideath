@@ -9,6 +9,7 @@ void FMSynth::prepare(float sampleRate)
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     for (auto& op : ops_)
         op.prepare(sampleRate_);
+    fade_.prepare(sampleRate_);
     reset();
 }
 
@@ -16,6 +17,7 @@ void FMSynth::reset()
 {
     for (auto& op : ops_)
         op.reset();
+    fade_.reset();
 }
 
 void FMSynth::noteOn(float freqHz, float velocity)
@@ -25,18 +27,33 @@ void FMSynth::noteOn(float freqHz, float velocity)
     // Capped at the sample rate, as DXFMSynth: above it every operator only
     // aliases, and a finite pitch near FLT_MAX times a ratio of 16 would
     // overflow the phase increment to inf (a NaN phase for the whole note).
-    baseFreq_ = std::clamp(freqHz, 0.0f, sampleRate_);
-    velocity_ = std::clamp(velocity, 0.0f, 1.0f);
+    freqHz = std::clamp(freqHz, 0.0f, sampleRate_);
+    velocity = std::clamp(velocity, 0.0f, 1.0f);
+    if (isActive())
+        fade_.begin(freqHz, velocity);
+    else
+        startNote(freqHz, velocity);
+}
+
+void FMSynth::startNote(float freqHz, float velocity)
+{
+    baseFreq_ = freqHz;
+    velocity_ = velocity;
     updatePhaseIncrements();
     for (auto& op : ops_)
     {
-        op.phase = 0.0f;
-        op.prevOut = 0.0f;
+        op.reset();
         op.env.noteOn();
     }
 }
 
 void FMSynth::noteOff()
+{
+    if (!fade_.holdNoteOff())
+        releaseOperators();
+}
+
+void FMSynth::releaseOperators()
 {
     for (auto& op : ops_)
         op.env.noteOff();
@@ -47,6 +64,8 @@ bool FMSynth::isActive() const
     // Active if any carrier is active.
     // For simplicity, check all operators — a carrier with active envelope
     // means we should keep producing output.
+    if (fade_.isRunning())
+        return true;
     for (const auto& op : ops_)
     {
         if (op.env.isActive())
@@ -114,6 +133,16 @@ float FMSynth::process()
     if (!isActive())
         return 0.0f;
 
+    const auto step = fade_.advance();
+    if (step.startNote)
+        startNote(fade_.frequency(), fade_.velocity());
+    if (step.release)
+        releaseOperators();
+    return renderOperators() * step.gain;
+}
+
+float FMSynth::renderOperators()
+{
     // Tick all operators. Aliases for readability.
     auto& op1 = ops_[0];
     auto& op2 = ops_[1];

@@ -1,6 +1,7 @@
 #include "AudioEngine.h"
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace ideath { namespace repl {
 
@@ -23,6 +24,32 @@ LFO::Waveform toWaveform(LfoWaveform w)
         case LfoWaveform::SampleAndHold: return LFO::Waveform::SampleAndHold;
     }
     return LFO::Waveform::Sine;
+}
+
+// FMSynth and DXFMSynth are silent until their operators have an envelope,
+// and the REPL has no per-operator one for them: every operator gets the same
+// gate.  With the track envelope on it opens at once, so that envelope alone
+// shapes the note.  Otherwise it has the decay, sustain and release `mfm`
+// starts from and an attack of 5 ms: at 1 ms the onset adds a burst above a
+// low note's own harmonics.
+template <class Synth>
+void setGateEnvelopes(Synth& synth, bool trackEnvelope)
+{
+    const VoiceParams defaults;
+    for (int op = 0; op < Synth::kNumOperators; ++op)
+    {
+        synth.setAttack(op, trackEnvelope ? 0.0f : 0.005f);
+        synth.setDecay(op, defaults.mfmDecay[0]);
+        synth.setSustain(op, defaults.mfmSustain[0]);
+        synth.setRelease(op, defaults.mfmRelease[0]);
+    }
+}
+
+bool sameDxfmPatch(const VoiceParams& a, const VoiceParams& b)
+{
+    return a.dxfmAlgorithm == b.dxfmAlgorithm && a.dxfmFeedback == b.dxfmFeedback
+        && std::equal(std::begin(a.dxfmRatios), std::end(a.dxfmRatios), b.dxfmRatios)
+        && std::equal(std::begin(a.dxfmLevels), std::end(a.dxfmLevels), b.dxfmLevels);
 }
 
 // True on the sample an effect is switched on.  The caller resets the effect
@@ -180,7 +207,29 @@ void AudioEngine::applyPendingState(SharedState& shared)
         }
         newParams.loopAction = VoiceParams::LoopAction::None;
 
+        const bool sourceChanged = newParams.source != params_.source;
+        const bool envelopeTurnedOff = params_.envelopeEnabled && !newParams.envelopeEnabled;
+        const bool dxfmPatchChanged = !sameDxfmPatch(newParams, params_);
         params_ = newParams;
+
+        // fm / dxfm.  The `fm` patch is taken at the next note, the `dxfm`
+        // one at once.
+        if (sourceChanged)
+        {
+            resetOperators();
+        }
+        else if (envelopeTurnedOff && !gateOpen_ && operatorsActive())
+        {
+            // The envelope was fading a released note: go on from its level
+            // to silence.
+            operatorGain_ = env_.getValue();
+            operatorSwitch_ = true;
+            operatorStop_ = true;
+        }
+        else if (dxfmPatchChanged && dxfm_.isActive())
+        {
+            operatorSwitch_ = true;
+        }
 
         // Function generator: sync rise/fall/curve every block (setters are
         // modulation-safe).  setCycle drives the run-switch — setCycle(true)
@@ -237,17 +286,6 @@ void AudioEngine::applyPendingState(SharedState& shared)
 
         // HarmonicWavetable: morph position is block-rate.
         harmwt_.setMorphPosition(params_.harmwtMorph);
-
-        // DXFMSynth: algorithm + per-op ratio/level/feedback are block-rate.
-        // Feedback is applied to every op (only the algorithm's feedback op
-        // actually responds — others ignore it per the DXFMSynth contract).
-        dxfm_.setAlgorithm(params_.dxfmAlgorithm);
-        for (int op = 0; op < DXFMSynth::kNumOperators; ++op)
-        {
-            dxfm_.setRatio(op, params_.dxfmRatios[op]);
-            dxfm_.setLevel(op, params_.dxfmLevels[op]);
-            dxfm_.setFeedback(op, params_.dxfmFeedback);
-        }
 
         // MatrixSynth: all block-rate.  Matrix entries, outputs, levels and
         // the kind parameters glide inside the primitive (and return early
@@ -317,16 +355,6 @@ void AudioEngine::applyPendingState(SharedState& shared)
         // Ramping gain per-note caused clicks from 0→1 transients.
         gainSmoother_.setValue(1.0f);
 
-        if (params_.source == SourceType::FM)
-        {
-            fm_.setAlgorithm(params_.fmAlgorithm);
-            for (int i = 0; i < 4; ++i)
-            {
-                fm_.setRatio(i, params_.fmRatios[i]);
-                fm_.setLevel(i, params_.fmLevels[i]);
-                fm_.setFeedback(i, params_.fmFeedback[i]);
-            }
-        }
         triggerNote(params_.frequency, 1.0f);
     }
 
@@ -374,12 +402,119 @@ void AudioEngine::applyPendingState(SharedState& shared)
 // decay is the gate).
 void AudioEngine::releaseVoices()
 {
+    gateOpen_ = false;
     env_.noteOff();
-    fm_.noteOff();
-    dxfm_.noteOff();
+    if (operatorNoteFreq_ >= 0.0f)
+    {
+        // Released before the fade-out made room for it: never heard.
+        operatorNoteFreq_ = -1.0f;
+        operatorStop_ = true;
+    }
+    // With the track envelope on, its release alone fades fm and dxfm; their
+    // operators' own would cut a longer one short.
+    if (!params_.envelopeEnabled)
+    {
+        fm_.noteOff();
+        dxfm_.noteOff();
+    }
     mfm_.noteOff();
     if (params_.source == SourceType::Bowed)
         bowed_.setBowVelocity(0.0f);
+}
+
+bool AudioEngine::operatorsActive() const
+{
+    return fm_.isActive() || dxfm_.isActive();
+}
+
+void AudioEngine::resetOperators()
+{
+    fm_.reset();
+    dxfm_.reset();
+    operatorSwitch_ = false;
+    operatorStop_ = false;
+    operatorNoteFreq_ = -1.0f;
+    operatorGain_ = 1.0f;
+}
+
+void AudioEngine::pushOperatorPatch()
+{
+    if (params_.source == SourceType::FM)
+    {
+        fm_.setAlgorithm(params_.fmAlgorithm);
+        for (int op = 0; op < FMSynth::kNumOperators; ++op)
+        {
+            fm_.setRatio(op, params_.fmRatios[op]);
+            fm_.setLevel(op, params_.fmLevels[op]);
+            fm_.setFeedback(op, params_.fmFeedback[op]);
+        }
+    }
+    else
+    {
+        // Feedback is applied to every op (only the algorithm's feedback op
+        // actually responds — others ignore it per the DXFMSynth contract).
+        dxfm_.setAlgorithm(params_.dxfmAlgorithm);
+        for (int op = 0; op < DXFMSynth::kNumOperators; ++op)
+        {
+            dxfm_.setRatio(op, params_.dxfmRatios[op]);
+            dxfm_.setLevel(op, params_.dxfmLevels[op]);
+            dxfm_.setFeedback(op, params_.dxfmFeedback);
+        }
+    }
+}
+
+void AudioEngine::triggerOperators(float freq, float velocity)
+{
+    if (!operatorsActive())
+    {
+        startOperators(freq, velocity);
+        return;
+    }
+    operatorSwitch_ = true;
+    operatorStop_ = false;
+    operatorNoteFreq_ = freq;
+    operatorNoteVelocity_ = velocity;
+}
+
+void AudioEngine::startOperators(float freq, float velocity)
+{
+    resetOperators();
+    pushOperatorPatch();
+    if (params_.source == SourceType::FM)
+    {
+        setGateEnvelopes(fm_, params_.envelopeEnabled);
+        fm_.noteOn(freq);
+    }
+    else
+    {
+        setGateEnvelopes(dxfm_, params_.envelopeEnabled);
+        dxfm_.noteOn(freq, velocity);
+    }
+}
+
+// Gain of this sample's fm_ / dxfm_ output; carries out a waiting switch
+// once the fade-out has reached 0.
+float AudioEngine::operatorGain()
+{
+    const float step = 1.0f / (0.001f * sampleRate_);
+    if (!operatorSwitch_)
+    {
+        operatorGain_ = std::min(1.0f, operatorGain_ + step);
+        return operatorGain_;
+    }
+    operatorGain_ -= step;
+    if (operatorGain_ > 0.0f)
+        return operatorGain_;
+
+    operatorGain_ = 0.0f;
+    operatorSwitch_ = false;
+    if (operatorNoteFreq_ >= 0.0f)
+        startOperators(operatorNoteFreq_, operatorNoteVelocity_);
+    else if (operatorStop_)
+        resetOperators();
+    else
+        pushOperatorPatch();
+    return operatorGain_;
 }
 
 void AudioEngine::pushKarplusParams(float freq)
@@ -395,6 +530,7 @@ void AudioEngine::pushKarplusParams(float freq)
 // already set the gain, which depends on what started the note.
 void AudioEngine::triggerNote(float freq, float velocity)
 {
+    gateOpen_ = true;
     porta_.setTarget(freq);
 
     if (params_.envelopeEnabled)
@@ -420,13 +556,8 @@ void AudioEngine::triggerNote(float freq, float velocity)
     switch (params_.source)
     {
         case SourceType::FM:
-            fm_.noteOn(freq);
-            break;
-
         case SourceType::DXFM:
-            // Per-op ratio / level / feedback are already pushed in
-            // applyPendingState; here we just trigger the envelopes.
-            dxfm_.noteOn(freq, velocity);
+            triggerOperators(freq, velocity);
             break;
 
         case SourceType::MatrixFM:
@@ -649,7 +780,10 @@ float AudioEngine::processSource(float freq)
             return noise_.process();
 
         case SourceType::FM:
-            return fm_.process();
+        {
+            const float gain = operatorGain();
+            return fm_.process() * gain;
+        }
 
         case SourceType::Unison:
             unison_.setFrequency(freq);
@@ -706,11 +840,13 @@ float AudioEngine::processSource(float freq)
             return processTableSource(freq);
 
         case SourceType::DXFM:
+        {
             // Pitch is set only by noteOn (note / sequencer step):
             // portamento, LFO / FG pitch and the pitch envelope do not reach
-            // DXFMSynth.  Per-op ratios / levels / feedback are block-rate
-            // (applyPendingState above).
-            return dxfm_.process();
+            // DXFMSynth.
+            const float gain = operatorGain();
+            return dxfm_.process() * gain;
+        }
 
         case SourceType::MatrixFM:
             // Base frequency every sample: portamento, LFO / FG pitch and the
@@ -1131,6 +1267,8 @@ std::pair<float, float> AudioEngine::process()
         if (!delayCleared_)
         {
             resetIdleEffects();
+            resetOperators();
+            mfm_.reset();
             delayCleared_ = true;
         }
         bank_.advance(); // the swap crossfade runs on whatever is playing
@@ -1150,7 +1288,13 @@ std::pair<float, float> AudioEngine::process()
     // Envelope (VCA) after the filters, so the retrigger fade masks their
     // state transients.
     if (params_.envelopeEnabled)
+    {
         sample *= env_.process();
+        // Nothing of the note is left to hear: without this its operators,
+        // which the release does not reach, would come back with `env off`.
+        if (!env_.isActive() && operatorsActive())
+            resetOperators();
+    }
 
     sample = processDynamics(sample);
     sample = processDrive(sample);

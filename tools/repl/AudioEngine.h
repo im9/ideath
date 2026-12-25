@@ -135,6 +135,21 @@ private:
     float readTable(double phase, float increment) const;
 
     DXFMSynth dxfm_;
+    // fm_ and dxfm_ take a new patch or note only while they are silent: a
+    // sounding one fades out over 1 ms first.
+    bool operatorSwitch_ = false;        // the fade-out runs
+    bool operatorStop_ = false;          // … and ends in silence
+    float operatorNoteFreq_ = -1.0f;     // … or in this note (−1: none)
+    float operatorNoteVelocity_ = 1.0f;
+    float operatorGain_ = 1.0f;
+    bool gateOpen_ = false;              // between a note and its release
+    bool operatorsActive() const;
+    void resetOperators();
+    void pushOperatorPatch();
+    void triggerOperators(float freq, float velocity);
+    void startOperators(float freq, float velocity);
+    float operatorGain();
+
     MatrixSynth6 mfm_;
     float mfmPendingVelocity_ = -1.0f; // note start for mfm_ at the next sample (−1: none)
     Chorus chorus_;

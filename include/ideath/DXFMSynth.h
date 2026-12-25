@@ -2,6 +2,7 @@
 
 #include "Envelope.h"
 #include "LFO.h"
+#include "RetriggerFade.h"
 #include <cstdint>
 
 namespace ideath {
@@ -38,6 +39,9 @@ public:
     void reset();
 
     // --- Note control ---
+    /// On a sounding voice the old note first fades out over 1 ms; the new
+    /// one then starts with its envelopes at 0.  A noteOff during the fade
+    /// keeps its distance to the noteOn.  Phases run on from note to note.
     void noteOn(float freqHz, float velocity = 1.0f);
     void noteOff();
     bool isActive() const;
@@ -121,6 +125,11 @@ private:
     float feedbackTail_ = 0.0f;
     float feedbackPrev_ = 0.0f;
 
+    detail::RetriggerFade fade_;
+
+    void startNote(float freqHz, float velocity);
+    void releaseOperators();
+    float renderOperators();
     void updatePhaseIncrements();
 };
 

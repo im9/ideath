@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Envelope.h"
+#include "RetriggerFade.h"
 #include <cmath>
 
 namespace ideath {
@@ -21,7 +22,10 @@ public:
 
     // --- Note control ---
     /// Pitch clamped to [0, sample rate], velocity to [0, 1]; a non-finite
-    /// pitch or velocity drops the note.
+    /// pitch or velocity drops the note.  On a sounding voice the old note
+    /// first fades out over 1 ms; the new one then starts like any other,
+    /// with every operator at phase 0 and its envelope at 0.  A noteOff
+    /// during the fade keeps its distance to the noteOn.
     void noteOn(float freqHz, float velocity = 1.0f);
     void noteOff();
     bool isActive() const;
@@ -86,6 +90,11 @@ private:
 
     Operator ops_[kNumOperators];
 
+    detail::RetriggerFade fade_;
+
+    void startNote(float freqHz, float velocity);
+    void releaseOperators();
+    float renderOperators();
     void updatePhaseIncrements();
 };
 

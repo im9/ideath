@@ -92,6 +92,7 @@ void DXFMSynth::prepare(float sampleRate)
 {
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     for (auto& op : ops_) op.prepareAndReset(sampleRate_);
+    fade_.prepare(sampleRate_);
     lfo_.prepare(sampleRate_);
     lfo_.setWaveform(LFO::Waveform::Sine);
     lfo_.setPolarity(LFO::Polarity::Bipolar);
@@ -107,6 +108,7 @@ void DXFMSynth::reset()
         op.phase = 0.0f;
         op.env.reset();
     }
+    fade_.reset();
     lfo_.reset();
     feedbackTail_ = 0.0f;
     feedbackPrev_ = 0.0f;
@@ -119,10 +121,24 @@ void DXFMSynth::noteOn(float freqHz, float velocity)
     if (!std::isfinite(freqHz) || !std::isfinite(velocity)) return;
     // Above the sample rate a pitch only aliases; the cap also keeps
     // ratio × detune × pitch from overflowing to an infinite increment.
-    baseFreq_ = std::clamp(freqHz, 0.0f, sampleRate_);
-    velocity_ = std::clamp(velocity, 0.0f, 1.0f);
+    freqHz = std::clamp(freqHz, 0.0f, sampleRate_);
+    velocity = std::clamp(velocity, 0.0f, 1.0f);
+    if (isActive())
+        fade_.begin(freqHz, velocity);
+    else
+        startNote(freqHz, velocity);
+}
+
+void DXFMSynth::startNote(float freqHz, float velocity)
+{
+    baseFreq_ = freqHz;
+    velocity_ = velocity;
     updatePhaseIncrements();
-    for (auto& op : ops_) op.env.noteOn();
+    for (auto& op : ops_)
+    {
+        op.env.reset();
+        op.env.noteOn();
+    }
     // LFO phase NOT reset on noteOn — keeps free-running modulation continuous
     // across retriggers (DX7 behaviour for LFO sync = off; full DX7 has a
     // per-patch LFO key-sync flag, omitted here for simplicity).
@@ -130,11 +146,18 @@ void DXFMSynth::noteOn(float freqHz, float velocity)
 
 void DXFMSynth::noteOff()
 {
+    if (!fade_.holdNoteOff())
+        releaseOperators();
+}
+
+void DXFMSynth::releaseOperators()
+{
     for (auto& op : ops_) op.env.noteOff();
 }
 
 bool DXFMSynth::isActive() const
 {
+    if (fade_.isRunning()) return true;
     for (const auto& op : ops_)
         if (op.env.isActive()) return true;
     return false;
@@ -258,6 +281,14 @@ float DXFMSynth::process()
     // ~30 ns/sample when the voice is silent.
     if (!isActive()) return 0.0f;
 
+    const auto step = fade_.advance();
+    if (step.startNote) startNote(fade_.frequency(), fade_.velocity());
+    if (step.release) releaseOperators();
+    return renderOperators() * step.gain;
+}
+
+float DXFMSynth::renderOperators()
+{
     // LFO sample — bipolar [-1, 1].  When depth=0 the LFO output is multiplied
     // by 0 and the modulation paths are bypassed; we still advance lfo_ to
     // keep its phase consistent across enable/disable transitions.

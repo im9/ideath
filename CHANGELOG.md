@@ -104,6 +104,15 @@ The format is based on Keep a Changelog, adapted for the project's current stage
 
 ### Fixed
 
+- `FMSynth`: `noteOn` on a sounding voice no longer clicks. Phases and velocity
+  jumped at full level (a step of up to 0.84); now the old note fades out over
+  1 ms and the new one starts like any other. Notes from silence are unchanged
+- `DXFMSynth`: the same fade, for a `noteOn` that changes the velocity of a
+  sounding voice (a step of up to 0.77)
+- REPL: `fm` and `dxfm` were silent (their operator envelopes were never set),
+  and the sequencer ignored a new `fm` patch until the next `note`
+- REPL: `mfm` no longer plays the rest of a stopped note when it is selected
+  again
 - `UnisonOscillator`: adding voices under an extreme drift (≈ 125 octaves) no
   longer leaves NaN in the drift state; drift and detune offsets now stop at
   120 octaves (was 127)

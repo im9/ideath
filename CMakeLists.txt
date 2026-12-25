@@ -182,8 +182,15 @@ if(TN_DSP_BUILD_TESTS)
         tests/test_Distortion.cpp
         tests/test_Crossover.cpp
         tests/test_MultibandDynamics.cpp
+        tests/test_ReplEngine.cpp
+        # The REPL's engine and parser, without its audio device and servers.
+        tools/repl/AudioEngine.cpp
+        tools/repl/CommandParser.cpp
+        tools/repl/NoteUtils.cpp
+        tools/repl/Presets.cpp
     )
 
+    target_include_directories(ideath_tests PRIVATE tools/repl)
     target_link_libraries(ideath_tests PRIVATE ideath Catch2::Catch2WithMain)
 
     include(Catch)
