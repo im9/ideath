@@ -653,6 +653,29 @@ TEST_CASE("UnisonOscillator: prepare() at a new rate keeps the settings", "[unis
     }
 }
 
+TEST_CASE("UnisonOscillator: a frequency above Nyquist is kept across prepare()", "[unison]")
+{
+    // 30 kHz is above Nyquist at 44.1 kHz only.  The value set is kept, not
+    // the clamped one, so at 96 kHz the instance runs bit for bit like one
+    // set there (as Oscillator does), with one voice and with detuned ones.
+    for (int voices : {1, 5})
+    {
+        INFO("voices " << voices);
+        ideath::UnisonOscillator moved, fresh;
+        moved.prepare(44100.0f);
+        fresh.prepare(96000.0f);
+        for (auto* u : {&moved, &fresh})
+        {
+            u->setVoiceCount(voices);
+            u->setDetune(20.0f);
+            u->setFrequency(30000.0f);
+        }
+        moved.prepare(96000.0f);
+        for (int i = 0; i < 4096; ++i)
+            REQUIRE(moved.process(1.0f) == fresh.process(1.0f));
+    }
+}
+
 TEST_CASE("UnisonOscillator: voices added under the largest drift leave nothing stuck",
           "[unison][drift]")
 {

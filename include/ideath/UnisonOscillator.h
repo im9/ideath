@@ -38,9 +38,10 @@ public:
     /// Set number of unison voices (clamped to [1, kMaxVoices]).
     void setVoiceCount(int count);
 
-    /// Set center frequency in Hz (default 440), clamped to [0, Nyquist].
-    /// Returns at once when the clamped value equals the current one, so it
-    /// is cheap to call every sample.
+    /// Set center frequency in Hz (default 440), played clamped to
+    /// [0, Nyquist].  The value set is kept across prepare().  Returns at
+    /// once when it equals the current one, so it is cheap to call every
+    /// sample.
     void setFrequency(float freqHz);
 
     /// Set detune spread in cents (total spread, symmetric around center;
@@ -88,7 +89,7 @@ private:
     float driftRatio(int i) const; // the same as a frequency ratio
 
     float sampleRate_ = 44100.0f;
-    float frequency_ = 440.0f;
+    float frequency_ = 440.0f; // as set, unclamped
     float detuneCents_ = 10.0f;
     int voiceCount_ = 1;
     Oscillator voices_[kMaxVoices];

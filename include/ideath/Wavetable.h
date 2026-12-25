@@ -20,6 +20,8 @@ public:
     void prepare(float sampleRate);
     void reset();
 
+    /// Frequency in Hz, played clamped to [0, 0.5 × the sample rate].  The
+    /// value set is kept across prepare() (NaN is ignored).
     void setFrequency(float freqHz);
     void setInterpolation(Interpolation mode);
 
@@ -47,9 +49,12 @@ public:
     static Wavetable sineTable(int size = kDefaultTableSize);
 
 private:
+    void updateIncrement();
+
     float sampleRate_ = 44100.0f;
     float phase_ = 0.0f;
     float phaseInc_ = 0.0f;
+    float freqHz_ = 0.0f; // as set, unclamped: prepare() re-derives the increment
     int tableSize_ = kDefaultTableSize;
     Interpolation interpolation_ = Interpolation::Nearest;
     std::array<float, kMaxTableSize> table_{};

@@ -160,14 +160,16 @@ void buildMetallic(float* table, int size, float baseFreq, float sr)
 {
     // Inharmonic partials at non-integer multiples of the
     // fundamental.  We band-limit by skipping any ratio whose absolute
-    // playback frequency (ratio * baseFreq) would exceed Nyquist.
+    // playback frequency (ratio * baseFreq) would exceed Nyquist.  Ratio 1
+    // always stays: a level whose baseFreq is above Nyquist (rates below
+    // 16384 Hz) still plays fundamentals below it, and would be silent.
     static constexpr float ratios[6] = { 1.0f, 1.47f, 2.09f, 2.56f, 3.14f, 4.2f };
     static constexpr float amps[6]   = { 1.0f, 0.7f,  0.5f,  0.35f, 0.25f, 0.15f };
 
     const float nyquist = sr * 0.5f;
     for (int r = 0; r < 6; ++r)
     {
-        if (ratios[r] * baseFreq > nyquist) continue;
+        if (r > 0 && ratios[r] * baseFreq > nyquist) continue;
         for (int i = 0; i < size; ++i)
         {
             const float angle = kTwoPi * ratios[r] * static_cast<float>(i)
@@ -187,6 +189,10 @@ void buildFormant(float* table, int size, float baseFreq,
     // peaks centred at the formant frequencies, with an additional 1/h
     // envelope so high harmonics don't dominate.  Skips harmonics whose
     // combined amplitude falls below 0.001 to avoid wasted compute.
+    // Levels whose baseFreq lies above every formant would keep no harmonic
+    // and be silent.  They hold the fundamental alone, which is what the last
+    // level reaching a formant (2048 Hz) already holds.
+    bool empty = true;
     for (int h = 1; h <= maxHarmonics; ++h)
     {
         const float f = static_cast<float>(h) * baseFreq;
@@ -195,6 +201,7 @@ void buildFormant(float* table, int size, float baseFreq,
         const float g3 = std::exp(-0.5f * ((f - f3) / bw3) * ((f - f3) / bw3)) * a3Amp;
         const float amp = (g1 + g2 + g3) / static_cast<float>(h);
         if (std::abs(amp) < 0.001f) continue;
+        empty = false;
         for (int i = 0; i < size; ++i)
         {
             const float angle = kTwoPi * static_cast<float>(h) * static_cast<float>(i)
@@ -202,6 +209,8 @@ void buildFormant(float* table, int size, float baseFreq,
             table[i] += amp * std::sin(angle);
         }
     }
+    if (empty)
+        addAdditive(table, size, Shape::Sine, 1);
 }
 
 // Generate one mipmap level for one shape.
@@ -261,8 +270,9 @@ struct MultiShapeWavetable::TableSet
 
 namespace {
 
-// Shared across all instances at the same sample rate.  Init costs ~10 ms
-// for all 10 shapes × 9 levels; amortised once per unique sample rate.
+// Shared across all instances at the same sample rate.  Init costs ≈ 90 ms
+// at 44.1 kHz (M2 Max) for all 10 shapes × 9 levels; amortised once per
+// unique sample rate.
 // Mutex-guarded at construction; `process()` never touches the cache.
 
 std::mutex& cacheMutex()
@@ -331,6 +341,7 @@ void MultiShapeWavetable::prepare(float sampleRate)
     // never match and add a new table set on every call.
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
     tables_ = &getOrBuildTables(sampleRate_);
+    updateIncrement();
     reset();
 }
 
@@ -342,9 +353,14 @@ void MultiShapeWavetable::reset()
 void MultiShapeWavetable::setFrequency(float freqHz)
 {
     if (std::isnan(freqHz)) return;
-    freqHz = std::clamp(freqHz, 0.0f, sampleRate_ * 0.5f);
-    freqHz_ = freqHz;
-    phaseInc_ = freqHz / sampleRate_;
+    setFreqHz_ = freqHz;
+    updateIncrement();
+}
+
+void MultiShapeWavetable::updateIncrement()
+{
+    freqHz_ = std::clamp(setFreqHz_, 0.0f, sampleRate_ * 0.5f);
+    phaseInc_ = freqHz_ / sampleRate_;
 }
 
 void MultiShapeWavetable::setShape(Shape s)

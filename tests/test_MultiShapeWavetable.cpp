@@ -1054,3 +1054,96 @@ TEST_CASE("MultiShapeWavetable: process() with the crossfade off computes what i
         }
     }
 }
+
+TEST_CASE("MultiShapeWavetable: frequency survives prepare() at a new rate", "[multiwt]")
+{
+    // prepare() resets the phase, so an instance set at 44.1 kHz and moved to
+    // `rate` must run bit for bit like one set at `rate`: the increment is
+    // the same float expression f / rate in both.  30 kHz is clamped at
+    // 44.1 kHz but not at 96 kHz: the setting itself is kept, not its clamped
+    // value, so it plays at 96 kHz as set there.
+    for (float freq : {440.0f, 30000.0f})
+        for (float rate : {96000.0f, 22050.0f})
+        {
+            MultiShapeWavetable moved;
+            moved.prepare(44100.0f);
+            moved.setFrequency(freq);
+            MultiShapeWavetable fresh;
+            fresh.prepare(rate);
+            fresh.setFrequency(freq);
+            moved.setShape(MultiShapeWavetable::Shape::Saw);
+            fresh.setShape(MultiShapeWavetable::Shape::Saw);
+            moved.prepare(rate);
+            for (int i = 0; i < 2000; ++i)
+            {
+                INFO("freq " << freq << " rate " << rate << " sample " << i);
+                REQUIRE(moved.process() == fresh.process());
+                REQUIRE(moved.getPhase() == fresh.getPhase());
+                if (i == 0)
+                    REQUIRE(moved.getPhase() > 0.0f); // not vacuous: it runs
+            }
+            REQUIRE(moved.getFrequency() == fresh.getFrequency());
+        }
+}
+
+TEST_CASE("MultiShapeWavetable: every shape sounds at every playback frequency", "[multiwt]")
+{
+    // Every table is peak-normalised to 1.  An N-sample table is a sum of at
+    // most N/2 + 1 sinusoids (DC and Nyquist included), so by Cauchy-Schwarz
+    // peak ≤ Σ|a_j| ≤ √(N/2 + 1)·√(Σ a_j²), and RMS² ≥ Σ a_j²/2 gives
+    // RMS ≥ 1/√(N + 2) = 0.0221 for N = 2048, whatever the shape.  A shape
+    // whose level holds no harmonic is 0 instead.
+    const double floorRms = 1.0 / std::sqrt(kTable + 2.0);
+    for (float sr : {8000.0f, 44100.0f, 48000.0f, 96000.0f})
+    {
+        MultiShapeWavetable wt;
+        wt.prepare(sr);
+        for (bool xf : {false, true})
+        {
+            wt.setMipmapCrossfade(xf);
+            // Band edges 32·2^k Hz, 10 Hz and Nyquist.  The bound is for one
+            // table; with the crossfade on, one level alone plays at an edge,
+            // at 10 Hz (≤ 16) and above 8192 Hz, so Nyquist is left out where
+            // it lies lower (8 kHz) and two levels are blended.
+            std::vector<float> freqs{10.0f};
+            if (!xf || 0.5f * sr > 8192.0f)
+                freqs.push_back(0.5f * sr);
+            for (float f = 32.0f; f < 0.5f * sr; f *= 2.0f)
+                freqs.push_back(f);
+            for (float f : freqs)
+                for (int s = 0; s < MultiShapeWavetable::shapeCount(); ++s)
+                {
+                    const auto table = wa::extractTable(
+                        [&](double p, float i) { return wt.readAt(p, i, static_cast<float>(s)); }, kTable, f / sr);
+                    double sum = 0.0;
+                    for (float v : table)
+                        sum += static_cast<double>(v) * v;
+                    INFO("sr " << sr << " xf " << xf << " freq " << f << " shape " << s);
+                    REQUIRE(std::sqrt(sum / kTable) >= floorRms);
+                }
+        }
+    }
+}
+
+TEST_CASE("MultiShapeWavetable: formant shapes are their fundamental above the formants", "[multiwt]")
+{
+    // The formants end at 2440 Hz (A) and 2410 Hz (O).  At the 2048 Hz level
+    // only harmonic 1 lies near one (harmonic 2 is 1656 Hz = 13.8 standard
+    // deviations up), so the shape is already a sine there; above, it stays
+    // that sine instead of going silent.  Table error per sample: float
+    // rounding of the sine and of its angle (≤ 2π·2⁻²⁴ = 3.7e-7) and the
+    // normalisation (2⁻²⁴ twice), under 1e-6.
+    for (float sr : {44100.0f, 96000.0f})
+        for (float freq : {2048.0f, 2049.0f, 4096.0f, 9000.0f, 20000.0f})
+            for (float shape : {8.0f, 9.0f})
+            {
+                MultiShapeWavetable wt;
+                wt.prepare(sr);
+                for (int i = 0; i < kTable; ++i)
+                {
+                    const double phase = static_cast<double>(i) / kTable;
+                    INFO("sr " << sr << " freq " << freq << " shape " << shape << " i " << i);
+                    REQUIRE_THAT(wt.readAt(phase, freq / sr, shape), WithinAbs(std::sin(2.0 * M_PI * phase), 1e-6));
+                }
+            }
+}

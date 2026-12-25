@@ -502,3 +502,26 @@ TEST_CASE("LowPassGateVoice: a default-constructed instance runs as one prepared
         REQUIRE(run(a) == run(b));
     }
 }
+
+TEST_CASE("LowPassGateVoice: pitch survives prepare() at a new rate", "[lpgvoice]")
+{
+    // Only the carrier holds the pitch, and prepare() resets everything else,
+    // so a voice set at 44.1 kHz and moved to 96 kHz runs bit for bit like one
+    // set at 96 kHz.
+    LowPassGateVoice moved, fresh;
+    moved.prepare(44100.0f);
+    moved.setFrequency(440.0f);
+    moved.prepare(96000.0f);
+    fresh.prepare(96000.0f);
+    fresh.setFrequency(440.0f);
+    moved.ping(1.0f);
+    fresh.ping(1.0f);
+    float peak = 0.0f;
+    for (int i = 0; i < 20000; ++i)
+    {
+        const float m = moved.process();
+        REQUIRE(m == fresh.process());
+        peak = std::max(peak, std::abs(m));
+    }
+    REQUIRE(peak > 0.0f); // not vacuous: the voice sounds
+}

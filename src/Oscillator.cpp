@@ -25,6 +25,7 @@ static float polyblep(float t, float dt)
 void Oscillator::prepare(float sampleRate)
 {
     sampleRate_ = detail::sanitizeSampleRate(sampleRate, sampleRate_);
+    updateIncrement();
     reset();
 }
 
@@ -36,8 +37,13 @@ void Oscillator::reset()
 void Oscillator::setFrequency(float freqHz)
 {
     if (std::isnan(freqHz)) return;
-    freqHz = std::clamp(freqHz, 0.0f, sampleRate_ * 0.5f);
-    phaseInc_ = freqHz / sampleRate_;
+    freqHz_ = freqHz;
+    updateIncrement();
+}
+
+void Oscillator::updateIncrement()
+{
+    phaseInc_ = std::clamp(freqHz_, 0.0f, sampleRate_ * 0.5f) / sampleRate_;
 }
 
 void Oscillator::nudgePhase(float delta)

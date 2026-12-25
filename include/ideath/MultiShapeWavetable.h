@@ -8,8 +8,26 @@ namespace ideath {
 ///
 /// Holds a fixed palette of 10 wave shapes (sine/square/saw/tri/pulse/superSaw/
 /// metallic/spectral/formantA/formantO).  Each shape is pre-baked into a 2048-sample
-/// table with 9 mipmap levels indexed by playback frequency, giving alias-free output
-/// from ~10 Hz to Nyquist on any common sample rate.
+/// table with 9 mipmap levels indexed by playback frequency, so a level's harmonics
+/// stay below Nyquist for every frequency it plays, with the limits below.
+///
+/// Limits (alias energy relative to the in-band energy, 44.1 kHz):
+///   - Linear interpolation leaves images: worst at and below 32 Hz (Pulse -45 dB,
+///     Saw -50 dB, Square -52 dB), about 9 dB lower per octave up.
+///   - Metallic is not band-limited: its six partials are not whole numbers of
+///     cycles, so the loop has a step whose harmonics pass every level's limit:
+///     -45 dB at 64 Hz, -34 dB at 440 Hz, -27 dB at 1.8 kHz, -11 dB at 8 kHz.
+///     Kept, because it is part of the sound.
+///   - Above 8192 Hz the last level goes on playing.  Its floor(sampleRate / 2 /
+///     8192) harmonics fold once they pass Nyquist: from 11 kHz at 44.1 kHz (Saw
+///     -6 dB, Pulse 0 dB), from 9.6 kHz at 96 kHz.
+///   - Above 65.5 kHz sample rates the lowest level asks for more harmonics than a
+///     2048-sample table holds; the excess changes the level of its upper ones.
+///   - The level switches at 32·2^k Hz, so a glide or vibrato across such a
+///     frequency steps from one table to the next, which can click (steps up
+///     to 0.5-0.7 at 44.1 kHz for Saw, Square and Pulse, more for the formant
+///     shapes).  The mipmap crossfade below removes it, at the price of a
+///     darker top octave.
 ///
 /// Use this when you want a "modern" wavetable engine (Plaits / Serum-class):
 /// rich shape palette, anti-aliased, morph-friendly.  Use `Wavetable` instead when
@@ -38,9 +56,9 @@ namespace ideath {
 /// blends level k and level k+1 by t = f/(b/2) − 1, so harmonics that level
 /// k+1 drops fade out linearly across the octave instead of switching off at
 /// b.  The spectrum is then a continuous function of the increment (no step
-/// when a PM'd increment crosses a band edge every few samples) and stays
-/// alias-free: level k is alias-free for f ≤ b and level k+1 holds fewer
-/// harmonics.  A harmonic's weight falls to 0 by the time it reaches Nyquist
+/// when a PM'd increment crosses a band edge every few samples) and gains no
+/// alias: level k's harmonics stay below Nyquist for f ≤ b and level k+1
+/// holds fewer.  A harmonic's weight falls to 0 by the time it reaches Nyquist
 /// (weight ≤ 2·(1 − F/Nyquist) at its frequency F), so the top octave is
 /// darker than with the switch.  Costs a second table read inside the
 /// octave.  Off, every output is bit-identical with the switch (the
@@ -79,11 +97,15 @@ public:
     MultiShapeWavetable() = default;
 
     /// Build (or look up cached) 10-shape × 9-mipmap table set for this sample rate.
-    /// Table generation costs ~10 ms; cached statically across all instances at the
-    /// same `sampleRate`.  Subsequent `process()` calls are real-time safe.
+    /// Table generation costs ≈ 90 ms at 44.1 kHz, ≈ 180 ms at 96 kHz (M2 Max);
+    /// cached statically across all instances at the same `sampleRate`.
+    /// Subsequent `process()` calls are real-time safe.
     void prepare(float sampleRate);
     void reset();
 
+    /// Frequency in Hz, played clamped to [0, 0.5 × the sample rate].  The
+    /// value set is kept across prepare() (NaN is ignored); `getFrequency()`
+    /// is the clamped one.
     void setFrequency(float freqHz);
 
     /// Snap to a single shape (equivalent to setShapePosition((float)s)).
@@ -131,6 +153,8 @@ private:
     /// at init time only; `process()` reads the pointer with no synchronisation.
     static const TableSet& getOrBuildTables(float sampleRate);
 
+    void updateIncrement();
+
     /// Shared by process() and readAt(): phase already in [0, 1).
     /// `freqHz` (≥ 0) chooses the level(s).
     float readWrapped(double phase01, float freqHz, float shapePos) const;
@@ -139,7 +163,8 @@ private:
     float sampleRate_ = 44100.0f;
     float phase_ = 0.0f;
     float phaseInc_ = 0.0f;
-    float freqHz_ = 0.0f;
+    float setFreqHz_ = 0.0f; // as set, unclamped: prepare() re-derives the rest
+    float freqHz_ = 0.0f;    // clamped to Nyquist
     float shapePos_ = 0.0f;
     bool mipmapCrossfade_ = false;
     const TableSet* tables_ = nullptr;
