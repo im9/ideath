@@ -8,6 +8,7 @@
 namespace ideath {
 
 using detail::kAntiDenormal;
+using detail::kPi;
 using detail::kTwoPi;
 using detail::nextPow2;
 using detail::rotatePhasor;
@@ -35,6 +36,17 @@ static constexpr float kDiffuseFadeSec = 0.005f;
 // −g·w term, so a step in g is a step in the output (0.35 measured on a
 // 0.6-amplitude tone when diffusion jumps 0 → 0.7).
 static constexpr float kDiffuseGlideSec = 0.01f;
+
+// Tone filters: k = 1/Q at Q 0.707 (Butterworth).
+static constexpr float kToneK = 1.0f / 0.707f;
+
+// Cutoff changes glide with this time constant, as diffusion changes do.
+// The TPT form alone is not enough in a loop: a low-pass alternating fast
+// over a wide range can hold a peak like a sample-and-hold, and a pass then
+// comes out with more energy than went in (feedback 0.9, 50 Hz / 21 kHz
+// every 10 ms still grew).  With 5–50 ms of glide each of 126 patterns, up
+// to feedback 0.98, faded; 10 ms is short enough to follow a sweep.
+static constexpr float kToneGlideSec = 0.01f;
 
 // When the diffuser starts with repeats already in flight, its allpasses
 // are first run over this much of the loop's recent history, so they do not
@@ -83,7 +95,8 @@ void TapeDelay::prepare(float sampleRate, float maxDelaySec)
     for (const AllpassFilter& ap : a_.diffuser)
         diffuserSamples_ += static_cast<float>(ap.getDelaySamples());
 
-    updateFeedbackFilters();
+    toneGlide_ = std::exp(-1.0f / (kToneGlideSec * sampleRate_));
+    updateToneTargets();
     diffuseGlide_ = std::exp(-1.0f / (kDiffuseGlideSec * sampleRate_));
     setDiffusion(diffusion_);
     setStereoOffset(offsetSec_);
@@ -109,8 +122,9 @@ void TapeDelay::reset()
     offsetDiffuseMix_ = 0.0f;
     gNow_ = gTarget_;
     applyDiffuseG();
-    offsetHighpass_.reset();
-    offsetLowpass_.reset();
+    offsetHighpass_ = {};
+    offsetLowpass_ = {};
+    snapTone();
     wow_ = { 1.0f, 0.0f };
     flutter_ = { 1.0f, 0.0f };
 }
@@ -178,12 +192,12 @@ void TapeDelay::setFlutterRate(float rateHz)
 void TapeDelay::setLowpass(float freqHz)
 {
     if (std::isnan(freqHz)) return;
-    // Hosts call setters every sample; recompute the six biquads only on
-    // a change.
+    // Hosts call setters every sample; recompute the coefficients only
+    // on a change.
     if (freqHz == lowpassHz_)
         return;
     lowpassHz_ = freqHz;
-    updateFeedbackFilters();
+    updateToneTargets();
 }
 
 void TapeDelay::setHighpass(float freqHz)
@@ -192,7 +206,7 @@ void TapeDelay::setHighpass(float freqHz)
     if (freqHz == highpassHz_)
         return;
     highpassHz_ = freqHz;
-    updateFeedbackFilters();
+    updateToneTargets();
 }
 
 void TapeDelay::setDrive(float drive)
@@ -273,8 +287,8 @@ void TapeDelay::clearLoop(Loop& loop)
 {
     std::fill(loop.buffer.begin(), loop.buffer.end(), 0.0f);
     std::fill(loop.diffused.begin(), loop.diffused.end(), 0.0f);
-    loop.highpass.reset();
-    loop.lowpass.reset();
+    loop.highpass = {};
+    loop.lowpass = {};
     for (AllpassFilter& ap : loop.diffuser)
         ap.reset();
 }
@@ -287,19 +301,43 @@ void TapeDelay::setStereoOffset(float seconds)
     offsetSamples_ = offsetSec_ * sampleRate_;
 }
 
-void TapeDelay::updateFeedbackFilters()
+void TapeDelay::updateToneTargets()
 {
     // The high-pass stops 5 Hz under the low-pass ceiling, so the low-pass
     // range [hp + 5, 0.45·sr] below is never empty.
     const float hp = std::clamp(highpassHz_, 5.0f, sampleRate_ * 0.45f - 5.0f);
     const float lp = std::clamp(lowpassHz_, hp + 5.0f, sampleRate_ * 0.45f);
-    for (Loop* loop : { &a_, &b_ })
+    highpassCut_.target = std::log(std::tan(kPi * hp / sampleRate_));
+    lowpassCut_.target = std::log(std::tan(kPi * lp / sampleRate_));
+    // Nothing played since reset: nothing to glide from.
+    if (written_ == 0)
+        snapTone();
+}
+
+void TapeDelay::snapTone()
+{
+    for (ToneCutoff* c : { &highpassCut_, &lowpassCut_ })
     {
-        loop->highpass.setHighpass(hp, 0.707f, sampleRate_);
-        loop->lowpass.setLowpass(lp, 0.707f, sampleRate_);
+        c->logG = c->target;
+        applyTone(*c);
     }
-    offsetHighpass_.setHighpass(hp, 0.707f, sampleRate_);
-    offsetLowpass_.setLowpass(lp, 0.707f, sampleRate_);
+}
+
+void TapeDelay::glideTone(ToneCutoff& c) const
+{
+    c.logG = c.target + (c.logG - c.target) * toneGlide_;
+    // 1e-4 is 0.01 % of the cutoff, 0.17 cents.
+    if (std::fabs(c.logG - c.target) < 1e-4f)
+        c.logG = c.target;
+    applyTone(c);
+}
+
+void TapeDelay::applyTone(ToneCutoff& c)
+{
+    const float g = std::exp(c.logG);
+    c.a1 = 1.0f / (1.0f + g * (g + kToneK));
+    c.a2 = g * c.a1;
+    c.a3 = g * c.a2;
 }
 
 float TapeDelay::readDelay(const std::vector<float>& buffer, int writePos,
@@ -326,11 +364,24 @@ float TapeDelay::readDelay(const std::vector<float>& buffer, int writePos,
     return ((c3 * f + c2) * f + c1) * f + y0;
 }
 
-float TapeDelay::color(Loop& loop, float wet)
+float TapeDelay::color(ToneState& highpass, ToneState& lowpass, float wet) const
 {
     // Tape playback coloring on every head read (first echo included).
-    float colored = loop.highpass.process(wet);
-    colored = loop.lowpass.process(colored);
+    // TPT state-variable filters (as SVFilter), inline: SVFilter also computes
+    // the outputs not used here, through a call per filter, which made the
+    // delay 24 % slower.
+    float band = 0.0f;
+    const auto low = [&band](ToneState& s, const ToneCutoff& c, float x) {
+        const float v3 = x - s.s2;
+        band = c.a1 * s.s1 + c.a2 * v3;
+        const float v2 = s.s2 + c.a2 * s.s1 + c.a3 * v3;
+        s.s1 = 2.0f * band - s.s1 + kAntiDenormal;
+        s.s2 = 2.0f * v2 - s.s2 + kAntiDenormal;
+        return v2;
+    };
+    wet = detail::finiteOrZero(wet);
+    const float under = low(highpass, highpassCut_, wet);
+    const float colored = low(lowpass, lowpassCut_, wet - kToneK * band - under);
     return saturation_ ? Saturation::tanhDrive(colored, drive_) : cleanClip(colored);
 }
 
@@ -459,6 +510,10 @@ std::pair<float, float> TapeDelay::run(float input, bool stereo)
     }
     if (written_ < bufferSize_)
         ++written_;
+    if (highpassCut_.logG != highpassCut_.target)
+        glideTone(highpassCut_);
+    if (lowpassCut_.logG != lowpassCut_.target)
+        glideTone(lowpassCut_);
 
     float wow, flutter, wowQ = 0.0f, flutterQ = 0.0f;
     advanceLfos(wow, flutter, stereo ? &wowQ : nullptr, &flutterQ);
@@ -467,7 +522,7 @@ std::pair<float, float> TapeDelay::run(float input, bool stereo)
                                         + flutter * flutterDepthSamples_,
                                     kMinDelaySamples, maxDelaySamples_);
     const float dry = input * (1.0f - mix_);
-    const float coloredL = color(a_, loopRead(a_, delayL, diffuseMix_));
+    const float coloredL = color(a_.highpass, a_.lowpass, loopRead(a_, delayL, diffuseMix_));
 
     if (!stereo)
     {
@@ -485,7 +540,7 @@ std::pair<float, float> TapeDelay::run(float input, bool stereo)
     {
         // Two loops cross-fed: input enters the left loop, each loop's
         // repeat is written into the other → echoes alternate L, R, L, …
-        const float coloredR = color(b_, loopRead(b_, delayR, diffuseMix_));
+        const float coloredR = color(b_.highpass, b_.lowpass, loopRead(b_, delayR, diffuseMix_));
         writeLoop(a_, input + coloredR * feedback_);
         writeLoop(b_, coloredL * feedback_);
         return { dry + coloredL * mix_, dry + coloredR * mix_ };
@@ -493,10 +548,9 @@ std::pair<float, float> TapeDelay::run(float input, bool stereo)
 
     // Offset: one loop (the mono one), right channel read stereoOffset
     // later through its own coloring filters.
-    float coloredR = offsetHighpass_.process(
+    const float coloredR = color(
+        offsetHighpass_, offsetLowpass_,
         loopRead(a_, std::min(delayR + offsetSamples_, maxDelaySamples_), offsetDiffuseMix_));
-    coloredR = offsetLowpass_.process(coloredR);
-    coloredR = saturation_ ? Saturation::tanhDrive(coloredR, drive_) : cleanClip(coloredR);
 
     writeLoop(a_, input + coloredL * feedback_);
     return { dry + coloredL * mix_, dry + coloredR * mix_ };

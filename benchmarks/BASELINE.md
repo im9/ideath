@@ -79,8 +79,8 @@ than comparing cross-host.
 | Distortion::process (fuzz voicing, Adaa2x) ⁷ | 34.926 µs |      68.21 |
 | BitCrusher::process ⁸              |           2.066 µs |        4.03 |
 | DelayLine::process                 |           2.091 µs |        4.08 |
-| TapeDelay::process ¹               |                  — |  17.5–18.2 |
-| TapeDelay::processStereo (ping-pong, diffusion) ² ¹⁰ ¹³ | 31.818 µs | 62.14 |
+| TapeDelay::process ¹ ¹⁶            |          11.752 µs |       22.95 |
+| TapeDelay::processStereo (ping-pong, diffusion) ² ¹⁰ ¹³ ¹⁶ | 33.628 µs | 65.68 |
 | FeedbackBuffer::process            |           5.273 µs |       10.30 |
 | KarplusStrong::process             |           2.841 µs |        5.55 |
 | KarplusStrong::process (tone 0)    |           4.04 µs  |        7.89 |
@@ -577,3 +577,10 @@ than comparing cross-host.
   Without retunes nothing changes: 8 partials 7.37 → 7.45 µs, 16 partials
   14.02 → 14.11 µs.  Those two rows keep their values; the host reads 16
   partials slower than they do with either library.
+- ¹⁶ `TapeDelay` tone filters from `Biquad` to TPT with gliding cutoffs,
+  2026-12-31, same Apple M2 Max host (load average ≈ 10).  This bench with the
+  old and the new library, three alternating runs, 60 samples per case,
+  medians of the means: `process` 10.67 → 11.75 µs, 20.8 → 23.0 ns/sample
+  (+10 %); ping-pong with diffusion 30.59 → 33.63 µs, 59.8 → 65.7 (+10 %, runs
+  spread by ± 12 %).  Setting a new cutoff every sample is cheaper than before
+  (separate harness: 54.3 → 39.5 ns/sample).
