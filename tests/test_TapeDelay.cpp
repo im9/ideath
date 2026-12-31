@@ -3,9 +3,9 @@
 #include <ideath/Biquad.h>
 #include <ideath/TapeDelay.h>
 #include <algorithm>
+#include <cmath>
 #include <complex>
 #include <cstdint>
-#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -987,8 +987,7 @@ TEST_CASE("TapeDelay: repeats fade while the tone filters jump", "[tapedelay]")
     // A 0.1 s noise burst, then silence, with a cutoff jumping between two
     // values all the while.  The feedback is below 1 and neither filter has
     // gain at any cutoff, so the echoes have to fade: no 1 s stretch may
-    // peak at or above the one before it.  (Biquads given new coefficients
-    // with their old state held the loop at its ceiling here.)
+    // peak at or above the one before it.
     struct Jump { const char* name; float hpA, lpA, hpB, lpB; };
     const Jump jumps[] = {
         { "low-pass 200 / 12 kHz", 20.0f, 12000.0f, 20.0f, 200.0f },
@@ -1041,8 +1040,8 @@ TEST_CASE("TapeDelay: a moved cutoff settles on the same sound as a fixed one", 
 {
     // Without feedback the output only remembers the delay line (10 ms) and
     // the filters.  The cutoffs glide with a 10 ms time constant in log
-    // frequency and land on the target within 1e-4 (ln(100) = 4.6 nepers
-    // to go: ln(4.6/1e-4) = 11 time constants, 0.11 s) and land on it; then
+    // frequency, come within 1e-4 of the target (ln(100) = 4.6 nepers to
+    // go: ln(4.6/1e-4) = 11 time constants, 0.11 s) and snap to it; then
     // the filters forget their past as e^(-2*pi*20*0.707*t), e^-34 over the
     // rest of the 0.5 s.  What can stay is rounding of the states: 2^-24 of
     // a 0.5 tone, summed at random over the 20 Hz filter's memory (540

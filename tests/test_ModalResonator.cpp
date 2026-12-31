@@ -1,6 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <ideath/Biquad.h>
+#include <ideath/Envelope.h>
 #include <ideath/ModalResonator.h>
+#include <ideath/Noise.h>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
