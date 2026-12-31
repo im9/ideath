@@ -1,7 +1,6 @@
 #pragma once
 
 #include "AllpassFilter.h"
-#include "Biquad.h"
 #include <array>
 #include <utility>
 #include <vector>
@@ -51,7 +50,12 @@ public:
     void setFlutterDepth(float seconds);
     void setFlutterRate(float rateHz);
 
-    /// Feedback path tone shaping.
+    /// Feedback path tone shaping: a second-order high-pass and low-pass
+    /// (Q 0.707) on every read of the loop.  A change glides over ≈ 10 ms
+    /// (time constant, in log frequency) and at once before the first sample
+    /// after prepare() / reset().  The filters are TPT state-variable ones,
+    /// whose state stays valid at every cutoff; with the glide, repeats keep
+    /// fading while the cutoffs move or jump.
     void setLowpass(float freqHz);
     void setHighpass(float freqHz);
 
@@ -87,19 +91,36 @@ public:
     float getDelaySamples() const { return delaySamples_; }
 
 private:
+    // One second-order tone filter's state, and a cutoff the high- or
+    // low-passes of every loop share.
+    struct ToneState
+    {
+        float s1 = 0.0f, s2 = 0.0f;
+    };
+    struct ToneCutoff
+    {
+        float target = 0.0f; // ln tan(π·fc/sr) of the cutoff asked for
+        float offset = 0.0f; // the cutoff in use, relative to it; 0 = arrived
+        float a1 = 1.0f, a2 = 0.0f, a3 = 0.0f;
+    };
+
     struct Loop
     {
         std::vector<float> buffer;   // repeats as written
         std::vector<float> diffused; // the same, through the diffuser
         int writePos = 0;
-        Biquad highpass;
-        Biquad lowpass;
+        ToneState highpass;
+        ToneState lowpass;
         std::array<AllpassFilter, 4> diffuser;
     };
 
     float readDelay(const std::vector<float>& buffer, int writePos, float delaySamples) const;
-    void updateFeedbackFilters();
-    float color(Loop& loop, float wet);
+    void updateToneTargets();
+    void snapTone();
+    static void moveTone(ToneCutoff& c, float cutoffHz, float sampleRate);
+    void glideTone(ToneCutoff& c) const;
+    static void applyTone(ToneCutoff& c);
+    float color(ToneState& highpass, ToneState& lowpass, float wet) const;
     float loopRead(const Loop& loop, float delay, float diffuseMix) const;
     bool diffuserActive() const;
     void clearLoop(Loop& loop);
@@ -113,8 +134,11 @@ private:
     float sampleRate_ = 44100.0f;
     Loop a_; // mono loop / left
     Loop b_; // ping-pong right loop
-    Biquad offsetHighpass_;
-    Biquad offsetLowpass_;
+    ToneState offsetHighpass_;
+    ToneState offsetLowpass_;
+    ToneCutoff highpassCut_;
+    ToneCutoff lowpassCut_;
+    float toneGlide_ = 0.0f;
     int bufferSize_ = 0;
     int bufferMask_ = 0;
     float maxDelaySamples_ = 0.0f;

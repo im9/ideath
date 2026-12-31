@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <ideath/Biquad.h>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -288,4 +289,144 @@ TEST_CASE("Biquad: rapid coefficient changes stay stable", "[biquad]")
         float s = bq.process(input);
         REQUIRE(std::isfinite(s));
     }
+}
+
+// --- retuneBandpass -------------------------------------------------------
+
+TEST_CASE("Biquad: retuneBandpass continues the ring at the new pole", "[biquad]")
+{
+    // An impulse, then silence: the ring is A·r^k·cos(φ + k·w).  A and φ are
+    // read from two output samples under the old pole, and after the retune
+    // the output is compared with gain·A·R^k·cos(φ + k·W) under the new one,
+    // computed in double from the coefficients in use.
+    //
+    // Tolerance, relative to A: rounding the state (≤ 4 roundings of values
+    // ≤ 2A) is an error of 4.8e−7·A in y, read through 1/sin(w); the filter
+    // itself then rounds the state twice a sample, an error of
+    // 2·2⁻²⁴·2A·√k/sin(w) over k samples (random signs).  For the lowest
+    // pitch here, 100 Hz (sin w = 0.0142), and k = 1000 that is
+    // 3.4e−5 + 5.3e−4 → 2e−3 is about 3.5 times the sum.  The quadratures
+    // the filter carries equal A and φ to sin(w)/8Q²: 2.6e−4·A at 15 kHz,
+    // Q 20, the lowest Q here.
+    struct Tuning { float hz, q; };
+    const Tuning tunings[] = {
+        { 100.0f, 50.0f }, { 440.0f, 300.0f }, { 5000.0f, 1000.0f }, { 15000.0f, 20.0f },
+    };
+    for (const Tuning& from : tunings)
+        for (const Tuning& to : tunings)
+            for (const float gain : { 0.25f, 1.0f })
+            {
+                INFO(from.hz << " Hz Q " << from.q << " -> " << to.hz << " Hz Q " << to.q
+                     << " gain " << gain);
+                ideath::Biquad bq;
+                bq.setBandpass(from.hz, from.q, kSampleRate);
+                bq.process(from.q); // ring of about 1 whatever the Q
+                for (int i = 0; i < 7; ++i)
+                    bq.process(0.0f);
+
+                ideath::Biquad ahead = bq;
+                const double y0 = ahead.process(0.0f);
+                const double y1 = ahead.process(0.0f);
+                const double r = std::sqrt(static_cast<double>(bq.getA2()));
+                const double w = std::acos(-bq.getA1() / (2.0 * r));
+                const double quad = (y0 * std::cos(w) - y1 / r) / std::sin(w);
+                const double level = std::hypot(y0, quad);
+                const double phi = std::atan2(quad, y0);
+
+                ideath::Biquad plain;
+                plain.setBandpass(to.hz, to.q, kSampleRate);
+                bq.retuneBandpass(to.hz, to.q, kSampleRate, gain);
+                REQUIRE(bq.getB0() == plain.getB0());
+                REQUIRE(bq.getB1() == plain.getB1());
+                REQUIRE(bq.getB2() == plain.getB2());
+                REQUIRE(bq.getA1() == plain.getA1());
+                REQUIRE(bq.getA2() == plain.getA2());
+
+                const double R = std::sqrt(static_cast<double>(bq.getA2()));
+                const double W = std::acos(-bq.getA1() / (2.0 * R));
+                double worst = 0.0;
+                for (int k = 0; k < 1000; ++k)
+                {
+                    const double want = gain * level * std::pow(R, k) * std::cos(phi + k * W);
+                    worst = std::max(worst, std::fabs(bq.process(0.0f) - want));
+                }
+                REQUIRE(level > 0.0);
+                REQUIRE(worst < 2e-3 * level);
+            }
+}
+
+TEST_CASE("Biquad: retuneBandpass leaves the state alone when nothing changes", "[biquad]")
+{
+    ideath::Biquad a;
+    a.setBandpass(440.0f, 100.0f, kSampleRate);
+    for (int i = 0; i < 50; ++i)
+        a.process(i == 0 ? 100.0f : 0.0f);
+    ideath::Biquad same = a, nan = a, infGain = a;
+    const float kNaN = std::nanf("");
+
+    same.retuneBandpass(440.0f, 100.0f, kSampleRate);
+    // NaN arguments and a non-finite gain keep coefficients and state, also
+    // when the other arguments ask for a change.
+    nan.retuneBandpass(kNaN, 5.0f, kSampleRate, 0.5f);
+    nan.retuneBandpass(880.0f, kNaN, kSampleRate, 0.5f);
+    nan.retuneBandpass(880.0f, 5.0f, kNaN, 0.5f);
+    nan.retuneBandpass(880.0f, 5.0f, kSampleRate, kNaN);
+    infGain.retuneBandpass(880.0f, 5.0f, kSampleRate, INFINITY);
+
+    // From rest it is setBandpass().
+    ideath::Biquad rest, plain;
+    rest.setBandpass(100.0f, 3.0f, kSampleRate);
+    rest.retuneBandpass(440.0f, 100.0f, kSampleRate, 0.03f);
+    plain.setBandpass(440.0f, 100.0f, kSampleRate);
+
+    for (int i = 0; i < 1000; ++i)
+    {
+        const float y = a.process(0.0f);
+        REQUIRE(same.process(0.0f) == y);
+        REQUIRE(nan.process(0.0f) == y);
+        REQUIRE(infGain.process(0.0f) == y);
+        const float x = i == 0 ? 100.0f : 0.0f;
+        REQUIRE(rest.process(x) == plain.process(x));
+    }
+}
+
+TEST_CASE("Biquad: retuneBandpass at low Q adds no level", "[biquad]")
+{
+    // The poles meet at Q ½.  Just above it the ring is nearly (a + b·k)·r^k,
+    // whose amplitude read as a cosine is unbounded; what may be carried is
+    // the level the quadratures u, v hold.  For an impulse x into a resting
+    // band-pass (h1 = 2c·b0/a0, h2 = (4c²/a0² − 2/a0)·b0) that is
+    //   u = 2c·b0·x/a0,   v = 2·(s + 1/2Q)·b0·x/a0     (c, s = cos, sin w0),
+    // and it only falls from there.  At Q < ½ v is dropped: the new ring
+    // starts from the present output, |y0| at most.
+    // The new filter's output is ≤ √(u² + v²): y[k] is u·cos − v·sin of a
+    // turning angle times a decay.  Tolerance 1e−4: at 10 Hz the state's
+    // rounding (≈ 4·2⁻²⁴ on y) reads 1/sin(w0) = 700 times larger in v.
+    constexpr float kFrom = 1000.0f;
+    for (const float qFrom : { 0.01f, 0.3f, 0.5f, 0.501f, 0.6f, 1.0f })
+        for (const float qTo : { 0.01f, 0.3f, 0.5f, 0.501f, 1.0f, 200.0f })
+            for (const float hz : { 10.0f, 200.0f, 1000.0f, 5000.0f })
+            {
+                INFO("Q " << qFrom << " -> " << qTo << " at " << hz << " Hz");
+                ideath::Biquad bq;
+                bq.setBandpass(kFrom, qFrom, kSampleRate);
+                bq.process(1.0f);
+                bq.process(0.0f);
+                ideath::Biquad ahead = bq;
+                const double y0 = std::fabs(ahead.process(0.0f));
+                REQUIRE(y0 > 0.0);
+
+                const double w0 = 2.0 * M_PI * kFrom / kSampleRate;
+                const double invA0 = 0.5 * (1.0 + bq.getA2());
+                const double level = qFrom < 0.5f
+                    ? y0
+                    : 2.0 * bq.getB0() * invA0
+                          * std::hypot(std::cos(w0), std::sin(w0) + 0.5 / qFrom);
+
+                bq.retuneBandpass(hz, qTo, kSampleRate);
+                double peak = 0.0;
+                for (int i = 0; i < 44100; ++i)
+                    peak = std::max(peak, std::fabs(static_cast<double>(bq.process(0.0f))));
+                REQUIRE(peak <= level * (1.0 + 1e-4));
+            }
 }

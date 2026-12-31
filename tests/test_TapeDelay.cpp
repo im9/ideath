@@ -4,6 +4,8 @@
 #include <ideath/TapeDelay.h>
 #include <algorithm>
 #include <cmath>
+#include <complex>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -35,15 +37,16 @@ static float rms(const std::vector<float>& buf)
 //
 // Pre-delay silence (fb = 0, wow = flutter = 0): before the impulse
 // emerges at call D, wet read from unwritten buffer slots returns 0.
-// However, Biquad::process internally adds kAntiDenormal = 1e-25f to
-// its state z1_ every sample, so HP/LP output of exact-zero input
+// However, the tone filters add kAntiDenormal = 1e-25f to their states
+// every sample, so HP/LP output of exact-zero input
 // ramps up to ~1e-25 over a few calls. This is below float ULP of any
 // audible signal but precludes bit-exact zero comparison. All "silent
 // output" assertions below use 1e-20 absolute tolerance (5×10⁵ the
 // anti-denormal scale, still −400 dB below audibility).
 //
 // Colored impulse at delay location (default HP 40 Hz, LP 8 kHz,
-// Q = 0.707, drive = 1.5, fs = 44.1 kHz): RBJ HP has b0 ≈ 1, RBJ LP has
+// Q = 0.707, drive = 1.5, fs = 44.1 kHz; the TPT filters have the RBJ
+// designs' transfer functions): RBJ HP has b0 ≈ 1, RBJ LP has
 // b0 = (1 − cos(2π·8000/44100))/2 ≈ 0.291. First sample of the cascade
 // for input 1: tanh(0.291 · 1.5) ≈ 0.259. Filter ringing peaks on the
 // second sample at ≈ 0.58 before decaying. Within the 5-sample window
@@ -975,4 +978,225 @@ TEST_CASE("TapeDelay: prepare() at a new rate keeps the settings", "[tapedelay]"
         auto run = [x](auto& p) { return p.process(x); };
         REQUIRE(run(a) == run(b));
     }
+}
+
+// --- Moving the tone filters ----------------------------------------------
+
+TEST_CASE("TapeDelay: repeats fade while the tone filters jump", "[tapedelay]")
+{
+    // A 0.1 s noise burst, then silence, with a cutoff jumping between two
+    // values all the while.  The feedback is below 1 and neither filter has
+    // gain at any cutoff, so the echoes have to fade: no 1 s stretch may
+    // peak at or above the one before it.
+    struct Jump { const char* name; float hpA, lpA, hpB, lpB; };
+    const Jump jumps[] = {
+        { "low-pass 200 / 12 kHz", 20.0f, 12000.0f, 20.0f, 200.0f },
+        { "high-pass 20 / 500 Hz", 20.0f, 12000.0f, 500.0f, 12000.0f },
+        { "low-pass 50 Hz / 21 kHz", 5.0f, 21000.0f, 5.0f, 50.0f },
+        { "high-pass 5 Hz / 2 kHz", 5.0f, 21000.0f, 2000.0f, 21000.0f },
+    };
+    constexpr float sr = 48000.0f;
+    for (const Jump& j : jumps)
+        for (const int every : { 1, 7, 48, 480, 960 })
+            for (const float delay : { 0.05f, 0.3f })
+            {
+                ideath::TapeDelay d;
+                d.prepare(sr, 0.5f);
+                d.setDelay(delay);
+                d.setFeedback(0.9f);
+                d.setSaturation(false);
+                float previous = 0.0f;
+                uint32_t r = 1;
+                for (int s = 0; s < 4; ++s)
+                {
+                    float peak = 0.0f;
+                    for (int n = 0; n < 48000; ++n)
+                    {
+                        const int t = s * 48000 + n;
+                        if (t % every == 0)
+                        {
+                            const bool b = (t / every) % 2 == 1;
+                            d.setHighpass(b ? j.hpB : j.hpA);
+                            d.setLowpass(b ? j.lpB : j.lpA);
+                        }
+                        r ^= r << 13;
+                        r ^= r >> 17;
+                        r ^= r << 5;
+                        const float x =
+                            t < 4800 ? 0.5f * (static_cast<float>(r) / 2147483648.0f - 1.0f) : 0.0f;
+                        peak = std::max(peak, std::fabs(d.process(x)));
+                    }
+                    INFO(j.name << " every " << every << " samples, delay " << delay
+                         << " s, second " << s << ": " << peak << " after " << previous);
+                    REQUIRE(peak > 0.0f);
+                    if (s > 0)
+                        REQUIRE(peak < previous);
+                    previous = peak;
+                }
+            }
+}
+
+TEST_CASE("TapeDelay: a moved cutoff settles on the same sound as a fixed one", "[tapedelay]")
+{
+    // Without feedback the output only remembers the delay line (10 ms) and
+    // the filters.  The cutoffs glide with a 10 ms time constant in log
+    // frequency, come within 1e-4 of the target (ln(100) = 4.6 nepers to
+    // go: ln(4.6/1e-4) = 11 time constants, 0.11 s) and snap to it; then
+    // the filters forget their past as e^(-2*pi*20*0.707*t), e^-34 over the
+    // rest of the 0.5 s.  What can stay is rounding of the states: 2^-24 of
+    // a 0.5 tone, summed at random over the 20 Hz filter's memory (540
+    // samples), 7e-7 in each instance.  1e-5 is ten times that.
+    ideath::TapeDelay moved, fixed;
+    for (ideath::TapeDelay* d : { &moved, &fixed })
+    {
+        d->prepare(48000.0f, 0.5f);
+        d->setDelay(0.01f);
+        d->setSaturation(false);
+    }
+    fixed.setHighpass(20.0f);
+    fixed.setLowpass(12000.0f);
+    moved.setHighpass(2000.0f);
+    moved.setLowpass(2100.0f);
+    float worst = 0.0f, level = 0.0f;
+    for (int n = 0; n < 72000; ++n)
+    {
+        if (n == 24000)
+        {
+            moved.setHighpass(20.0f);
+            moved.setLowpass(12000.0f);
+        }
+        const float x = 0.5f * std::sin(2.0f * static_cast<float>(M_PI) * static_cast<float>(n % 160) / 160.0f);
+        const float a = moved.process(x), b = fixed.process(x);
+        if (n >= 48000)
+        {
+            worst = std::max(worst, std::fabs(a - b));
+            level = std::max(level, std::fabs(b));
+        }
+    }
+    REQUIRE(level > 0.4f); // 300 Hz is well inside 20 Hz .. 12 kHz: the 0.5 tone passes
+    REQUIRE(worst < 1e-5f);
+}
+
+TEST_CASE("TapeDelay: a cutoff glide finishes on the cutoff asked for", "[tapedelay]")
+{
+    // Cutoffs moved after the first sample, then 1 s of silence: the glide
+    // is over after 0.11 s (see above), and what it left in the filters
+    // falls to their anti-denormal floor (under 1e-21), which a 0.5 square
+    // wave rounds away as it arrives, 10 ms later.  From there the output
+    // depends on the coefficients alone, so it is that of an instance set to
+    // the cutoffs from the start, bit for bit.  A glide that stops short of
+    // its target, by however little, shows here.
+    for (const float sr : { 44100.0f, 48000.0f, 96000.0f })
+        for (const auto& [hp, lp] : { std::pair { 20.0f, 12000.0f }, std::pair { 47.0f, 3000.0f },
+                                      std::pair { 150.0f, 900.0f }, std::pair { 500.0f, 18000.0f } })
+        {
+            INFO("high-pass " << hp << " Hz, low-pass " << lp << " Hz at " << sr);
+            ideath::TapeDelay moved, fixed;
+            for (ideath::TapeDelay* d : { &moved, &fixed })
+            {
+                d->prepare(sr, 0.1f);
+                d->setDelay(0.01f);
+                d->setSaturation(false);
+            }
+            fixed.setHighpass(hp);
+            fixed.setLowpass(lp);
+            moved.process(0.0f);
+            fixed.process(0.0f);
+            moved.setHighpass(hp);
+            moved.setLowpass(lp);
+            for (int n = 0; n < static_cast<int>(sr); ++n)
+            {
+                moved.process(0.0f);
+                fixed.process(0.0f);
+            }
+            const int arrival = static_cast<int>(std::ceil(0.01f * sr));
+            int different = 0;
+            float peak = 0.0f;
+            for (int n = 0; n < 9600; ++n)
+            {
+                const float x = n % 100 < 50 ? 0.5f : -0.5f;
+                const float y = fixed.process(x);
+                const float z = moved.process(x);
+                if (n <= arrival)
+                    continue;
+                different += z != y;
+                peak = std::max(peak, std::fabs(y));
+            }
+            REQUIRE(peak > 0.0f);
+            REQUIRE(different == 0);
+        }
+}
+
+TEST_CASE("TapeDelay: cutoffs set before the first sample apply at once", "[tapedelay]")
+{
+    // Nothing has played, so there is nothing to glide from: setting them
+    // before or after prepare(), or before reset(), is the same, bit for bit.
+    ideath::TapeDelay before, after, afterReset;
+    before.setLowpass(500.0f);
+    before.setHighpass(200.0f);
+    before.prepare(48000.0f);
+    after.prepare(48000.0f);
+    after.setLowpass(500.0f);
+    after.setHighpass(200.0f);
+    afterReset.prepare(48000.0f);
+    afterReset.process(0.5f);
+    afterReset.setLowpass(500.0f);
+    afterReset.setHighpass(200.0f);
+    afterReset.reset();
+    for (ideath::TapeDelay* d : { &before, &after, &afterReset })
+        d->setDelay(0.001f);
+    for (int n = 0; n < 4800; ++n)
+    {
+        const float x = n < 10 ? 0.5f : 0.0f;
+        const float y = before.process(x);
+        REQUIRE(after.process(x) == y);
+        REQUIRE(afterReset.process(x) == y);
+    }
+}
+
+TEST_CASE("TapeDelay: the tone filters are second-order at Q 0.707, down to 20 Hz", "[tapedelay]")
+{
+    // Analytic response of the bilinear second-order pair, in double:
+    //   |H| = |1 - z|^2 (1 + c) / |2 a0 - 4 c z + 2 (2 - a0) z^2| (high-pass),
+    // likewise for the low-pass.  0.01 dB as in test_Crossover: rounding of
+    // the coefficients (2^-24) magnified by 1/g = 764 at 20 Hz is 4.6e-5
+    // relative = 4e-4 dB, times a few coefficients.  The tones fit whole
+    // periods in the 1 s measured, after 1 s to settle.
+    constexpr double sr = 48000.0;
+    constexpr double pi = 3.14159265358979323846;
+    for (const float hpHz : { 20.0f, 80.0f })
+        for (const int hz : { 20, 40, 100, 1000, 8000 })
+        {
+            ideath::TapeDelay d;
+            d.prepare(48000.0f, 0.5f);
+            d.setDelay(0.01f);
+            d.setSaturation(false);
+            d.setHighpass(hpHz);
+            d.setLowpass(8000.0f);
+            double re = 0.0, im = 0.0;
+            for (int n = 0; n < 96000; ++n)
+            {
+                const double w = 2.0 * pi * hz * (n % 48000) / sr;
+                const double y = d.process(static_cast<float>(0.5 * std::sin(w)));
+                if (n >= 48000)
+                {
+                    re += y * std::cos(w);
+                    im += y * std::sin(w);
+                }
+            }
+            const double gain = 2.0 * std::hypot(re, im) / 48000.0 / 0.5;
+
+            const auto magnitude = [&](double cutoff, bool high) {
+                const double w0 = 2.0 * pi * cutoff / sr, c = std::cos(w0);
+                const double alpha = std::sin(w0) / (2.0 * 0.707);
+                const std::complex<double> z = std::polar(1.0, -2.0 * pi * hz / sr);
+                const std::complex<double> den = 1.0 + alpha - 2.0 * c * z + (1.0 - alpha) * z * z;
+                const std::complex<double> num = high ? 0.5 * (1.0 + c) * (1.0 - z) * (1.0 - z)
+                                                      : 0.5 * (1.0 - c) * (1.0 + z) * (1.0 + z);
+                return std::abs(num / den);
+            };
+            const double want = magnitude(hpHz, true) * magnitude(8000.0, false);
+            INFO("high-pass " << hpHz << " Hz, tone " << hz << " Hz: " << gain << " vs " << want);
+            REQUIRE_THAT(20.0 * std::log10(gain / want), WithinAbs(0.0, 0.01));
+        }
 }

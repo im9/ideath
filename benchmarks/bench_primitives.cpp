@@ -1417,6 +1417,24 @@ TEST_CASE("Bench: ModalResonator", "[bench]")
             acc += modal16.process();
         return acc;
     };
+
+    // The same bell gliding: every 32 samples the pitch moves and each of
+    // the 16 ringing partials is redesigned and its ring carried over.
+    float hz = 110.0f;
+    BENCHMARK("ModalResonator::process (16 partials, retuned every 32)")
+    {
+        float acc = 0.0f;
+        for (int i = 0; i < kBlock; ++i)
+        {
+            if (i % 32 == 0)
+            {
+                hz = hz > 220.0f ? 110.0f : hz * 1.001f;
+                modal16.setFundamental(hz);
+            }
+            acc += modal16.process();
+        }
+        return acc;
+    };
 }
 
 TEST_CASE("Bench: GranularProcessor", "[bench]")

@@ -200,10 +200,14 @@ void ModalResonator::updatePartial(int i)
     //   For a 2-pole resonator,  |pole| ≈ exp(−ω_b T / 2)  with  ω_b = ω/Q
     //   ⟹  Q = π × fc × decay / ln(1000)
     const float qRaw = (kPi * freq * decay_[i]) / kLn1k;
+    const float qWas = qCached_[i];
     qCached_[i]      = std::clamp(qRaw, kMinQ, kMaxQ);
 
     alive_[i] = true;
-    partial_[i].setBandpass(freq, qCached_[i], sampleRate_);
+    // A ring goes on at the new pitch and decay with its phase and level.
+    // process() multiplies the band-pass by Q, so its level there is kept by
+    // qWas / Q.
+    partial_[i].retuneBandpass(freq, qCached_[i], sampleRate_, qWas / qCached_[i]);
 }
 
 } // namespace ideath

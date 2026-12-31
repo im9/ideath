@@ -58,6 +58,12 @@ namespace ideath {
 /// `sampleRate × 0.45` are silently muted (its mode is held in reset and
 /// produces zero output) until the parameters move it back into range.
 ///
+/// Retuning while it rings: `setFundamental`, `setPartialRatio`,
+/// `setPartialDecay` and `setInharmonicity` move a partial's ring to the new
+/// frequency and decay at the phase and output level it has, so a ring only
+/// ever decays, however often it is retuned.  A partial moved past the
+/// Nyquist limit is reset and comes back silent.
+///
 /// Output ceiling for ±1 input: each partial's BP output is multiplied by
 /// its own Q at the sum stage and then by its per-partial gain (default 1,
 /// clamped to `[0, 4]`), so each partial's peak amplitude is bounded by

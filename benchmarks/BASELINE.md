@@ -79,13 +79,14 @@ than comparing cross-host.
 | Distortion::process (fuzz voicing, Adaa2x) ⁷ | 34.926 µs |      68.21 |
 | BitCrusher::process ⁸              |           2.066 µs |        4.03 |
 | DelayLine::process                 |           2.091 µs |        4.08 |
-| TapeDelay::process ¹               |                  — |  17.5–18.2 |
-| TapeDelay::processStereo (ping-pong, diffusion) ² ¹⁰ ¹³ | 31.818 µs | 62.14 |
+| TapeDelay::process ¹ ¹⁶            |          11.752 µs |       22.95 |
+| TapeDelay::processStereo (ping-pong, diffusion) ² ¹⁰ ¹³ ¹⁶ | 33.628 µs | 65.68 |
 | FeedbackBuffer::process            |           5.273 µs |       10.30 |
 | KarplusStrong::process             |           2.841 µs |        5.55 |
 | KarplusStrong::process (tone 0)    |           4.04 µs  |        7.89 |
 | ModalResonator::process (8 part.)  |           5.748 µs |       11.23 |
 | ModalResonator::process (16 part.) |          11.631 µs |       22.72 |
+| ModalResonator::process (16 part., retuned every 32) ¹⁵ | 19.495 µs | 38.08 |
 | HarmonicOscillator::process (8 part.)  |      12.156 µs |       23.74 |
 | HarmonicOscillator::process (32 part.) |     115.658 µs |      225.89 |
 | BowedString::process (steady bow)  |           3.772 µs |        7.37 |
@@ -567,3 +568,19 @@ than comparing cross-host.
   five runs each; over two runs LFO 5.80 → 5.81, DXFMSynth algo 1
   104.5 → 105.8 and algo 32 56.9 → 57.9, MatrixFM / MatrixFM6 rows within
   5 %.  The rows keep their values.
+- ¹⁵ `ModalResonator` gliding (all 16 partials retuned every 32 samples),
+  added 2026-12-31 with `Biquad::retuneBandpass`, same Apple M2 Max host (load
+  average ≈ 10).  This bench linked against the library with and without the
+  change, three alternating runs, 100 samples per case, medians of the means:
+  17.49 → 19.50 µs, 34.2 → 38.1 ns/sample (+11 %, ≈ 8 ns per partial and
+  retune: one `sqrt` and one division beside the design's `sin` and `cos`).
+  Without retunes nothing changes: 8 partials 7.37 → 7.45 µs, 16 partials
+  14.02 → 14.11 µs.  Those two rows keep their values; the host reads 16
+  partials slower than they do with either library.
+- ¹⁶ `TapeDelay` tone filters from `Biquad` to TPT with gliding cutoffs,
+  2026-12-31, same Apple M2 Max host (load average ≈ 10).  This bench with the
+  old and the new library, three alternating runs, 60 samples per case,
+  medians of the means: `process` 10.67 → 11.75 µs, 20.8 → 23.0 ns/sample
+  (+10 %); ping-pong with diffusion 30.59 → 33.63 µs, 59.8 → 65.7 (+10 %, runs
+  spread by ± 12 %).  Setting a new cutoff every sample is cheaper than before
+  (separate harness: 54.3 → 39.5 ns/sample).

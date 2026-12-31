@@ -1,6 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <ideath/Biquad.h>
+#include <ideath/Envelope.h>
 #include <ideath/ModalResonator.h>
+#include <ideath/Noise.h>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -1061,4 +1065,270 @@ TEST_CASE("ModalResonator: reset() makes the output repeat", "[modal]")
 
     m.prepare(kSR);
     REQUIRE(strikeAndCapture(m, 0.8f, 4410) == first);
+}
+
+// --- Retuning a ring ------------------------------------------------------
+//
+// Common set-up: 48 kHz, one strike(1) at C3 (130.8 Hz), every T60 4.5 s.
+// All the Q values involved (Q = π·f·T60/ln 1000 = 2.05·f) stay under kMaxQ
+// for the single-partial cases (f ≤ 1046 Hz), so T60 is 4.5 s at every pitch.
+
+static constexpr float kRetuneSR  = 48000.0f;
+static constexpr float kC3        = 130.8f;
+static constexpr float kRetuneT60 = 4.5f;
+
+static ModalResonator retuneRig(int partials)
+{
+    ModalResonator m;
+    m.prepare(kRetuneSR);
+    m.setPartialCount(partials);
+    for (int i = 0; i < partials; ++i)
+        m.setPartialDecay(i, kRetuneT60);
+    m.setFundamental(kC3);
+    return m;
+}
+
+static float semitones(float st) { return std::pow(2.0f, st / 12.0f); }
+
+// Largest |output| over the next `seconds`.
+static float peakOver(ModalResonator& m, float seconds)
+{
+    float peak = 0.0f;
+    const int n = static_cast<int>(std::ceil(seconds * kRetuneSR));
+    for (int i = 0; i < n; ++i)
+        peak = std::max(peak, std::fabs(m.process()));
+    return peak;
+}
+
+TEST_CASE("ModalResonator: a ring retuned up and down only decays", "[modal]")
+{
+    // Struck once, then moved between C3 and `jump` above it every 20 ms.
+    // Nothing excites it after the strike, so no 0.5 s window may peak above
+    // the one before it.
+    for (const int partials : { 1, 8 })
+        for (const float jump : { 12.0f, 36.0f })
+        {
+            ModalResonator m = retuneRig(partials);
+            m.strike(1.0f);
+
+            constexpr int kWindow = 24000; // 0.5 s
+            constexpr int kEvery  = 960;   // 20 ms
+            float previous = 0.0f;
+            bool up = false;
+            for (int w = 0; w < 6; ++w)
+            {
+                float peak = 0.0f;
+                for (int n = 0; n < kWindow; ++n)
+                {
+                    if ((w > 0 || n > 0) && n % kEvery == 0)
+                    {
+                        up = !up;
+                        m.setFundamental(up ? kC3 * semitones(jump) : kC3);
+                    }
+                    peak = std::max(peak, std::fabs(m.process()));
+                }
+                INFO("partials=" << partials << " jump=" << jump << " window=" << w
+                     << " peak=" << peak << " previous=" << previous);
+                REQUIRE(peak > 0.0f);
+                if (w > 0)
+                    REQUIRE(peak < previous);
+                // One partial falls at its own T60 whatever its pitch:
+                // 10^(−3·0.5/4.5) = 0.464 a window.  Each window's peak is
+                // read within half a period of C3 (3.8 ms, 0.6 % of decay)
+                // and, up at 1046 Hz, at most half a sample off the crest
+                // (1 − cos(π·1046/48000) = 0.23 %): 1 % covers both.  From
+                // the second window on, since the first holds the burst.
+                if (partials == 1 && w > 1)
+                    REQUIRE_THAT(peak / previous, WithinAbs(0.4642f, 0.4642f * 0.01f));
+                previous = peak;
+            }
+        }
+}
+
+TEST_CASE("ModalResonator: one retune keeps the ring's level and phase", "[modal]")
+{
+    struct Case
+    {
+        const char* name;
+        float hz;  // where the partial ends up
+        float t60; // and its decay there
+        void (*apply)(ModalResonator&);
+    };
+    const Case cases[] = {
+        { "fundamental +36 st", kC3 * 8.0f, kRetuneT60,
+          [](ModalResonator& m) { m.setFundamental(kC3 * 8.0f); } },
+        { "fundamental +12 st", kC3 * 2.0f, kRetuneT60,
+          [](ModalResonator& m) { m.setFundamental(kC3 * 2.0f); } },
+        { "fundamental -12 st", kC3 / 2.0f, kRetuneT60,
+          [](ModalResonator& m) { m.setFundamental(kC3 / 2.0f); } },
+        { "fundamental -36 st", kC3 / 8.0f, kRetuneT60,
+          [](ModalResonator& m) { m.setFundamental(kC3 / 8.0f); } },
+        { "ratio 5", kC3 * 5.0f, kRetuneT60,
+          [](ModalResonator& m) { m.setPartialRatio(0, 5.0f); } },
+        { "decay 1 s", kC3, 1.0f,
+          [](ModalResonator& m) { m.setPartialDecay(0, 1.0f); } },
+        // √(1 + 0.1·1²): the stretch of ratio 1 at full inharmonicity.
+        { "inharmonicity 1", kC3 * std::sqrt(1.1f), kRetuneT60,
+          [](ModalResonator& m) { m.setInharmonicity(1.0f); } },
+    };
+    // Share of its level a ring keeps over one period, and the share of the
+    // crest the nearest sample sees at worst (half a sample off).
+    const auto kept  = [](float hz, float t60) { return std::pow(10.0f, -3.0f / (hz * t60)); };
+    const auto crest = [](float hz) { return std::cos(kPi * hz / kRetuneSR); };
+
+    // Retune at eight moments spread over one period: at any phase.
+    for (const Case& c : cases)
+        for (int phase = 0; phase < 8; ++phase)
+        {
+            INFO(c.name << " phase " << phase);
+            ModalResonator m = retuneRig(1);
+            m.strike(1.0f);
+            // 100 ms: the 2 ms burst is long over (T60 2 ms → −3000 dB).
+            const int start = 4800 + phase * static_cast<int>(kRetuneSR / kC3 / 8.0f);
+            for (int i = 0; i < start; ++i)
+                m.process();
+
+            const float before = peakOver(m, 1.0f / kC3);
+            ModalResonator twin = m;
+            c.apply(m);
+
+            // The next sample is the one the untouched ring would have
+            // played: the same phase at the same level.  It goes through a
+            // handful of float roundings (gain, two products): 8·2⁻²⁴ of
+            // the level.
+            ModalResonator next = m;
+            REQUIRE_THAT(next.process(), WithinAbs(twin.process(), before * 8.0f * 5.96e-8f));
+
+            // One period on each side.  With A the level at the retune, the
+            // peak before is in [A·crest, A/kept], the one after in
+            // [A·crest·kept, A].
+            const float after = peakOver(m, 1.0f / c.hz);
+            const float ratio = after / before;
+            INFO("before=" << before << " after=" << after);
+            REQUIRE(ratio >= kept(kC3, kRetuneT60) * kept(c.hz, c.t60) * crest(c.hz));
+            REQUIRE(ratio <= 1.0f / crest(kC3));
+        }
+}
+
+TEST_CASE("ModalResonator: a ring under a constant glide keeps its own decay", "[modal]")
+{
+    // F1 (43.65 Hz) swept ±1 octave twice a second, retuned every 32 samples
+    // for 10 s, T60 10 s: 15000 retunes while the ring falls by 60 dB.
+    // Drift expected: the pole radius carries a few float roundings (3·2⁻²⁵)
+    // on 1 − a2 = 2·6.908/(10·48000) = 2.9e−5, 0.3 % of 6.9 nats = 0.18 dB;
+    // each retune rounds the state once, 2⁻²⁴/sin(w) = 2.1e−5 at 21.8 Hz,
+    // which adds up as a random walk to 0.3 % = 0.02 dB.  1 dB, about the
+    // smallest level change one hears, leaves room for both.
+    ModalResonator m;
+    m.prepare(kRetuneSR);
+    m.setPartialCount(1);
+    m.setPartialDecay(0, 10.0f);
+    m.setFundamental(43.65f);
+    m.strike(1.0f);
+    for (int i = 0; i < 4800; ++i)
+        m.process();
+
+    const float first = peakOver(m, 1.0f / 43.65f);
+    constexpr int kSamples = 480000;
+    for (int n = 0; n < kSamples; ++n)
+    {
+        if (n % 32 == 0)
+        {
+            const float t = static_cast<float>(n) / kRetuneSR;
+            m.setFundamental(43.65f * std::exp2(std::sin(2.0f * kPi * 2.0f * t)));
+        }
+        m.process();
+    }
+    m.setFundamental(43.65f);
+    const float last = peakOver(m, 1.0f / 43.65f);
+    const float db = 20.0f * std::log10(last / first);
+    INFO("first=" << first << " last=" << last << " dB=" << db);
+    REQUIRE_THAT(db, WithinAbs(-60.0f, 1.0f));
+}
+
+TEST_CASE("ModalResonator: a ring passes through kMinQ and back", "[modal]")
+{
+    // T60 1 ms at C3 asks for Q 0.06 and gets kMinQ, whose poles are still
+    // complex (they turn real at Q ½), so the ring is carried there and back
+    // whole.  The error left is the rounding of the state, ≈ 4·2A·2⁻²⁴ on
+    // the next sample, which the quadrature reads through 1/sin(w) with
+    // w = 2π·130.8/48000 = 0.0171: 2.8e−5·A.  1e−4 is that with a factor 3
+    // for the two passes.
+    ModalResonator m = retuneRig(1);
+    m.strike(1.0f);
+    for (int i = 0; i < 4800; ++i)
+        m.process();
+    const float level = peakOver(m, 1.0f / kC3);
+    ModalResonator twin = m;
+    m.setPartialDecay(0, 0.001f);
+    m.setPartialDecay(0, kRetuneT60);
+    float worst = 0.0f;
+    for (int i = 0; i < 4800; ++i)
+        worst = std::max(worst, std::fabs(m.process() - twin.process()));
+    INFO("level=" << level << " worst=" << worst);
+    REQUIRE(level > 0.0f);
+    REQUIRE(worst < 1e-4f * level);
+}
+
+TEST_CASE("ModalResonator: a partial retuned past Nyquist comes back silent", "[modal]")
+{
+    // At 12 kHz only partial 1 is under the 0.45·sr = 21.6 kHz limit; the
+    // others are reset and stay silent when the pitch returns, so the output
+    // is that of a twin left with one partial.  1e−12: see "partials that
+    // come back are silent".
+    ModalResonator m = retuneRig(8);
+    m.strike(1.0f);
+    for (int i = 0; i < 4800; ++i)
+        m.process();
+    ModalResonator twin = m;
+    twin.setPartialCount(1);
+    for (const float hz : { 12000.0f, kC3 })
+    {
+        m.setFundamental(hz);
+        twin.setFundamental(hz);
+    }
+    float worst = 0.0f, peak = 0.0f;
+    for (int i = 0; i < 4800; ++i)
+    {
+        const float y = m.process();
+        peak = std::max(peak, std::fabs(y));
+        worst = std::max(worst, std::fabs(y - twin.process()));
+    }
+    REQUIRE(peak > 0.0f);
+    REQUIRE(worst < 1e-12f);
+}
+
+TEST_CASE("ModalResonator: retuning leaves a strike from rest and an unmoved ring bit-exact",
+          "[modal]")
+{
+    // The reference is built from the parts: noise × 2 ms decay into a
+    // Biquad band-pass designed once, times Q.  Exact equality.
+    Noise noise;
+    DecayEnvelope env;
+    env.prepare(kRetuneSR);
+    env.setDecay(0.002f);
+    Biquad bp;
+    const float q = (kPi * kC3 * kRetuneT60) / 6.9077552789821368f;
+    bp.setBandpass(kC3, q, kRetuneSR);
+
+    // Tuned about before the strike, and set to the pitch it already has on
+    // every sample after it.
+    ModalResonator m = retuneRig(1);
+    m.setFundamental(kC3 * 8.0f);
+    m.setPartialDecay(0, 0.001f);
+    m.setPartialDecay(0, kRetuneT60);
+    m.setFundamental(kC3);
+
+    m.strike(1.0f);
+    env.trigger(1.0f);
+    float peak = 0.0f;
+    for (int i = 0; i < 48000; ++i)
+    {
+        const float x = env.isActive() ? noise.process() * env.process() : 0.0f;
+        m.setFundamental(kC3);
+        const float y = m.process();
+        REQUIRE(y == bp.process(x) * q);
+        peak = std::max(peak, std::fabs(y));
+    }
+    REQUIRE(peak > 0.0f);
 }
