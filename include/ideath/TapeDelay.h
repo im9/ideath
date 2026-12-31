@@ -99,8 +99,8 @@ private:
     };
     struct ToneCutoff
     {
-        float logG = 0.0f;   // ln tan(π·fc/sr), as in use
-        float target = 0.0f; // and as asked for
+        float target = 0.0f; // ln tan(π·fc/sr) of the cutoff asked for
+        float offset = 0.0f; // the cutoff in use, relative to it; 0 = arrived
         float a1 = 1.0f, a2 = 0.0f, a3 = 0.0f;
     };
 
@@ -117,6 +117,7 @@ private:
     float readDelay(const std::vector<float>& buffer, int writePos, float delaySamples) const;
     void updateToneTargets();
     void snapTone();
+    static void moveTone(ToneCutoff& c, float cutoffHz, float sampleRate);
     void glideTone(ToneCutoff& c) const;
     static void applyTone(ToneCutoff& c);
     float color(ToneState& highpass, ToneState& lowpass, float wet) const;

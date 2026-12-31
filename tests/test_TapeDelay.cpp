@@ -1077,6 +1077,56 @@ TEST_CASE("TapeDelay: a moved cutoff settles on the same sound as a fixed one", 
     REQUIRE(worst < 1e-5f);
 }
 
+TEST_CASE("TapeDelay: a cutoff glide finishes on the cutoff asked for", "[tapedelay]")
+{
+    // Cutoffs moved after the first sample, then 1 s of silence: the glide
+    // is over after 0.11 s (see above), and what it left in the filters
+    // falls to their anti-denormal floor (under 1e-21), which a 0.5 square
+    // wave rounds away as it arrives, 10 ms later.  From there the output
+    // depends on the coefficients alone, so it is that of an instance set to
+    // the cutoffs from the start, bit for bit.  A glide that stops short of
+    // its target, by however little, shows here.
+    for (const float sr : { 44100.0f, 48000.0f, 96000.0f })
+        for (const auto& [hp, lp] : { std::pair { 20.0f, 12000.0f }, std::pair { 47.0f, 3000.0f },
+                                      std::pair { 150.0f, 900.0f }, std::pair { 500.0f, 18000.0f } })
+        {
+            INFO("high-pass " << hp << " Hz, low-pass " << lp << " Hz at " << sr);
+            ideath::TapeDelay moved, fixed;
+            for (ideath::TapeDelay* d : { &moved, &fixed })
+            {
+                d->prepare(sr, 0.1f);
+                d->setDelay(0.01f);
+                d->setSaturation(false);
+            }
+            fixed.setHighpass(hp);
+            fixed.setLowpass(lp);
+            moved.process(0.0f);
+            fixed.process(0.0f);
+            moved.setHighpass(hp);
+            moved.setLowpass(lp);
+            for (int n = 0; n < static_cast<int>(sr); ++n)
+            {
+                moved.process(0.0f);
+                fixed.process(0.0f);
+            }
+            const int arrival = static_cast<int>(std::ceil(0.01f * sr));
+            int different = 0;
+            float peak = 0.0f;
+            for (int n = 0; n < 9600; ++n)
+            {
+                const float x = n % 100 < 50 ? 0.5f : -0.5f;
+                const float y = fixed.process(x);
+                const float z = moved.process(x);
+                if (n <= arrival)
+                    continue;
+                different += z != y;
+                peak = std::max(peak, std::fabs(y));
+            }
+            REQUIRE(peak > 0.0f);
+            REQUIRE(different == 0);
+        }
+}
+
 TEST_CASE("TapeDelay: cutoffs set before the first sample apply at once", "[tapedelay]")
 {
     // Nothing has played, so there is nothing to glide from: setting them

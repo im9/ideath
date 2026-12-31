@@ -307,34 +307,45 @@ void TapeDelay::updateToneTargets()
     // range [hp + 5, 0.45·sr] below is never empty.
     const float hp = std::clamp(highpassHz_, 5.0f, sampleRate_ * 0.45f - 5.0f);
     const float lp = std::clamp(lowpassHz_, hp + 5.0f, sampleRate_ * 0.45f);
-    highpassCut_.target = std::log(std::tan(kPi * hp / sampleRate_));
-    lowpassCut_.target = std::log(std::tan(kPi * lp / sampleRate_));
+    moveTone(highpassCut_, hp, sampleRate_);
+    moveTone(lowpassCut_, lp, sampleRate_);
     // Nothing played since reset: nothing to glide from.
     if (written_ == 0)
         snapTone();
+}
+
+void TapeDelay::moveTone(ToneCutoff& c, float cutoffHz, float sampleRate)
+{
+    // The cutoff in use stays where it is.
+    const float target = std::log(std::tan(kPi * cutoffHz / sampleRate));
+    c.offset += c.target - target;
+    c.target = target;
 }
 
 void TapeDelay::snapTone()
 {
     for (ToneCutoff* c : { &highpassCut_, &lowpassCut_ })
     {
-        c->logG = c->target;
+        c->offset = 0.0f;
         applyTone(*c);
     }
 }
 
 void TapeDelay::glideTone(ToneCutoff& c) const
 {
-    c.logG = c.target + (c.logG - c.target) * toneGlide_;
+    // The distance decays, not the position: near −6 a float position is
+    // 5e-7 apart, and steps of 1/480 of the distance (48 kHz) round to
+    // nothing while it is still 1e-4 away.
+    c.offset *= toneGlide_;
     // 1e-4 is 0.01 % of the cutoff, 0.17 cents.
-    if (std::fabs(c.logG - c.target) < 1e-4f)
-        c.logG = c.target;
+    if (std::fabs(c.offset) < 1e-4f)
+        c.offset = 0.0f;
     applyTone(c);
 }
 
 void TapeDelay::applyTone(ToneCutoff& c)
 {
-    const float g = std::exp(c.logG);
+    const float g = std::exp(c.target + c.offset);
     c.a1 = 1.0f / (1.0f + g * (g + kToneK));
     c.a2 = g * c.a1;
     c.a3 = g * c.a2;
@@ -510,9 +521,9 @@ std::pair<float, float> TapeDelay::run(float input, bool stereo)
     }
     if (written_ < bufferSize_)
         ++written_;
-    if (highpassCut_.logG != highpassCut_.target)
+    if (highpassCut_.offset != 0.0f)
         glideTone(highpassCut_);
-    if (lowpassCut_.logG != lowpassCut_.target)
+    if (lowpassCut_.offset != 0.0f)
         glideTone(lowpassCut_);
 
     float wow, flutter, wowQ = 0.0f, flutterQ = 0.0f;
