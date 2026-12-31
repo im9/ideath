@@ -309,6 +309,10 @@ TEST_CASE("NonFinite: Biquad", "[nonfinite]")
         S(setLowpass(800.0f, 2.0f, v), 48000.0f),
         S(setHighpass(v, 2.0f, kSr), 200.0f),
         S(setBandpass(v, 2.0f, kSr), 600.0f),
+        S(retuneBandpass(v, 2.0f, kSr, 1.0f), 600.0f),
+        S(retuneBandpass(600.0f, v, kSr, 1.0f), 3.0f),
+        S(retuneBandpass(600.0f, 2.0f, v, 1.0f), 48000.0f),
+        S(retuneBandpass(600.0f, 2.0f, kSr, v), 0.5f),
         S(setCoefficients(v, 0.2f, 0.1f, -0.5f, 0.1f), 0.3f),
         S(setCoefficients(0.3f, 0.2f, 0.1f, -0.5f, v), 0.1f),
     };

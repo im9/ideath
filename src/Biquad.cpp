@@ -99,4 +99,51 @@ void Biquad::setBandpass(float freqHz, float q, float sampleRate)
     a2_ = (1.0f - alpha) / a0;
 }
 
+void Biquad::retuneBandpass(float freqHz, float q, float sampleRate, float ringGain)
+{
+    if (std::isnan(freqHz) || std::isnan(q) || std::isnan(sampleRate) || !std::isfinite(ringGain))
+        return;
+    const double a1Was = a1_;
+    const double a2Was = a2_;
+    setBandpass(freqHz, q, sampleRate);
+
+    if (z1_ == 0.0f && z2_ == 0.0f)
+        return;
+    if (a1_ == a1Was && a2_ == a2Was && ringGain == 1.0f)
+        return;
+
+    // With no input the state holds the next two output samples:
+    // y[0] = z1, y[1] = z2 − a1·z1.  Write them as the ring's quadratures u, v,
+    //   y[0] = u,   y[1] = (u·cos w0 − v·sin w0) / a0,
+    // and carry (u, v) to the new tuning.  For any Q worth calling a ring
+    // √(u² + v²) is its amplitude and atan2(v, u) its phase (to sin w0 / 8Q²).
+    // Down to Q ½ it also never rises as the filter runs, which the exact
+    // amplitude A of A·r^k·cos(φ + k·w) does not offer: A grows without limit
+    // as the poles meet at Q ½, and a retune would make that audible.
+    //
+    // The design has a1 = −2·cos w0 / a0 and 1 + a2 = 2 / a0, so with
+    //   h = −a1/2 = cos w0 / a0,   p = (1 + a2)/2 = 1 / a0,
+    // sin w0 / a0 is √(p² − h²).  Taken from the float coefficients the
+    // filter runs on, not from the frequency asked for: at low pitch their
+    // rounding moves the pole, and the ring in the state is that pole's.  In
+    // double, as p² − h² ≈ w0² would lose most of a float's digits there.
+    const double hWas = -0.5 * a1Was;
+    const double hNow = -0.5 * a1_;
+    const double pWas = 0.5 * (1.0 + a2Was);
+    const double pNow = 0.5 * (1.0 + a2_);
+    const double sin2Was = (pWas - hWas) * (pWas + hWas);
+    const double sin2Now = (pNow - hNow) * (pNow + hNow);
+
+    const double u = z1_;
+    const double y1 = z2_ + 2.0 * hWas * u;
+    double vSin = 0.0; // v·sin w0 / a0 at the new tuning
+    if (hWas * hWas < a2Was && sin2Was > 0.0) // complex poles: it oscillates
+        vSin = (u * hWas - y1) * std::sqrt(std::max(sin2Now, 0.0) / sin2Was);
+
+    // New y[0] = u and y[1] = u·hNow − vSin, times the gain, as a state.
+    const double gain = std::max(ringGain, 0.0f);
+    z1_ = detail::finiteOrZero(static_cast<float>(gain * u));
+    z2_ = detail::finiteOrZero(static_cast<float>(gain * (-u * hNow - vSin)));
+}
+
 } // namespace ideath

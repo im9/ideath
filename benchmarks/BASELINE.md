@@ -86,6 +86,7 @@ than comparing cross-host.
 | KarplusStrong::process (tone 0)    |           4.04 µs  |        7.89 |
 | ModalResonator::process (8 part.)  |           5.748 µs |       11.23 |
 | ModalResonator::process (16 part.) |          11.631 µs |       22.72 |
+| ModalResonator::process (16 part., retuned every 32) ¹⁵ | 19.495 µs | 38.08 |
 | HarmonicOscillator::process (8 part.)  |      12.156 µs |       23.74 |
 | HarmonicOscillator::process (32 part.) |     115.658 µs |      225.89 |
 | BowedString::process (steady bow)  |           3.772 µs |        7.37 |
@@ -567,3 +568,12 @@ than comparing cross-host.
   five runs each; over two runs LFO 5.80 → 5.81, DXFMSynth algo 1
   104.5 → 105.8 and algo 32 56.9 → 57.9, MatrixFM / MatrixFM6 rows within
   5 %.  The rows keep their values.
+- ¹⁵ `ModalResonator` gliding (all 16 partials retuned every 32 samples),
+  added 2026-12-31 with `Biquad::retuneBandpass`, same Apple M2 Max host (load
+  average ≈ 10).  This bench linked against the library with and without the
+  change, three alternating runs, 100 samples per case, medians of the means:
+  17.49 → 19.50 µs, 34.2 → 38.1 ns/sample (+11 %, ≈ 8 ns per partial and
+  retune: one `sqrt` and one division beside the design's `sin` and `cos`).
+  Without retunes nothing changes: 8 partials 7.37 → 7.45 µs, 16 partials
+  14.02 → 14.11 µs.  Those two rows keep their values; the host reads 16
+  partials slower than they do with either library.

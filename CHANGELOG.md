@@ -30,6 +30,8 @@ The format is based on Keep a Changelog, adapted for the project's current stage
 
 ### Added
 
+- `Biquad::retuneBandpass(freqHz, q, sampleRate, ringGain)`: `setBandpass` that
+  carries the filter's ring over to the new tuning
 - `FMSynth::setFrequency` / `DXFMSynth::setFrequency`: pitch changes on a
   sounding note with the phases running on
 - REPL: `harmwt <morph> <freq>` plays `HarmonicWavetable`
@@ -106,6 +108,13 @@ The format is based on Keep a Changelog, adapted for the project's current stage
 
 ### Fixed
 
+- `ModalResonator`: retuning a ringing bell (`setFundamental`, partial ratio,
+  partial decay, inharmonicity) keeps each partial's phase and output level.
+  The filters kept their state under the new coefficients, which changed the
+  ring's amplitude by an amount that depended on its phase, and on average
+  added energy: a ring moved up and down an octave every 64 ms grew 40-fold in
+  2.5 s, without limit. Coefficients, a strike from rest and a ring that is not
+  retuned are bit-identical
 - `FeedbackBuffer` overdub: the loop no longer gets louder around the seam on
   every pass (the crossfaded read was written back), a layer played across the
   seam no longer drops out there with a click, and at fractional speeds the
